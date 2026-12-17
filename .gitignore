@@ -1,0 +1,23 @@
+# Excluded per user request (do not upload final submission bundle or compiled dist)
+最终提交包/
+dist_release/
+
+# Local virtual environment and caches
+.venv/
+.cache/
+__pycache__/
+*.py[cod]
+*$py.class
+*.spec
+build/
+dist/
+
+# Runtime SQLite database & generated Mosquitto runtime config
+storage/
+broker/mosquitto/mosquitto_runtime.conf
+
+# IDE / OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

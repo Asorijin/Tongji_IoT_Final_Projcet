@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>节点 3/4 · MQTT 实时订阅监控端 (Subscriber)</title>
+  <link rel="stylesheet" href="/static/css/style.css" />
+  <script src="/static/js/echarts.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge sub">SUB</div>
+      <div>
+        <h1>MQTT 实时订阅与区域位置监控端 (Subscriber)</h1>
+        <div class="subtitle">节点 3/4 · 动态主题通配符订阅 · 交互式传感器地理位置视图 · 实时告警监控</div>
+      </div>
+    </div>
+    <nav class="nav-links">
+      <a class="nav-pill" href="http://127.0.0.1:8000" target="_blank">1. Broker 代理</a>
+      <a class="nav-pill" href="http://127.0.0.1:8001" target="_blank">2. 发布端 Publisher</a>
+      <a class="nav-pill active" href="http://127.0.0.1:8002" target="_self">3. 订阅端 Subscriber</a>
+      <a class="nav-pill" href="http://127.0.0.1:8003" target="_blank">4. 数据分析与预测端</a>
+    </nav>
+    <div class="status-chip">
+      <span id="connDot" class="dot offline"></span>
+      <span id="connText">未连接 Broker</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Connection + Topic Bar -->
+    <section class="card" style="margin-bottom:18px;">
+      <div class="form-row">
+        <div class="field">
+          <label>MQTT Broker IP 地址</label>
+          <input id="brokerHost" type="text" value="127.0.0.1" />
+        </div>
+        <div class="field" style="max-width:105px;">
+          <label>端口</label>
+          <input id="brokerPort" type="number" value="1883" />
+        </div>
+        <div class="field" style="max-width:170px;">
+          <label>Client ID</label>
+          <input id="clientId" type="text" value="iot_subscriber_01" />
+        </div>
+        <button class="btn btn-success" onclick="connectBroker()">连接 Broker</button>
+        <button class="btn btn-ghost" onclick="disconnectBroker()">断开</button>
+        <button class="btn btn-ghost" onclick="clearBuffers()">清空缓存</button>
+      </div>
+
+      <div class="form-row" style="margin-bottom:8px;">
+        <div class="field">
+          <label>订阅主题过滤器（支持 MQTT 3.1.1 通配符 <code>+</code> 和 <code>#</code>）</label>
+          <input id="topicInput" type="text" value="iot/region/#" />
+        </div>
+        <div class="field" style="max-width:120px;">
+          <label>最大 QoS</label>
+          <select id="topicQos">
+            <option value="0">QoS 0</option>
+            <option value="1" selected>QoS 1</option>
+            <option value="2">QoS 2</option>
+          </select>
+        </div>
+        <button class="btn" onclick="subscribeTopic()">+ 订阅主题</button>
+        <button class="btn btn-ghost btn-sm" onclick="quickSub('iot/region/#')">全部区域 (#)</button>
+        <button class="btn btn-ghost btn-sm" onclick="quickSub('iot/region/+/temperature')">仅温度 (+)</button>
+        <button class="btn btn-ghost btn-sm" onclick="quickSub('iot/region/ST01/#')">仅 ST01 站</button>
+      </div>
+
+      <div class="kpi-label" style="margin-bottom:6px;">当前生效订阅：</div>
+      <div id="subChips" class="chip-group"></div>
+    </section>
+
+    <!-- Alert Banner -->
+    <div id="alertBanner" class="alert-banner" style="display:none;"></div>
+
+    <!-- Live KPI Cards for Selected Station -->
+    <section class="grid-4">
+      <div class="kpi-card">
+        <div class="kpi-label">当前选中站点 · 实时温度</div>
+        <div id="kpiTemp" class="kpi-value temp">-- ℃</div>
+        <div id="kpiStName" class="kpi-foot">ST01 · 嘉定安亭中心站</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">实时相对湿度</div>
+        <div id="kpiHum" class="kpi-value hum">-- %RH</div>
+        <div id="kpiCoord" class="kpi-foot">经纬度：121.1705°E, 31.2892°N</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">实时大气气压</div>
+        <div id="kpiPres" class="kpi-value pres">-- hPa</div>
+        <div id="kpiTs" class="kpi-foot">传感器时间：等待数据...</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">累计接收 MQTT 报文</div>
+        <div id="kpiRecv" class="kpi-value ok">0</div>
+        <div id="kpiAlertCnt" class="kpi-foot">实时告警事件：0 条</div>
+      </div>
+    </section>
+
+    <!-- Spatial Location Map + Real-Time Line Chart -->
+    <section class="grid-2">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">区域传感器位置交互视图（点击节点切换实时监控）</div>
+            <div class="card-sub">上海嘉定监测区域经纬度空间分布 · 实时温度与在线/告警状态联动</div>
+          </div>
+          <select id="stationSelect" style="width:170px;" onchange="onStationChange()"></select>
+        </div>
+        <div id="mapChart" class="chart-box"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">选中站点实时三参数流式曲线</div>
+            <div class="card-sub">温度 (℃) / 相对湿度 (%RH) / 气压 (hPa) 实时动态刷新</div>
+          </div>
+        </div>
+        <div id="liveChart" class="chart-box"></div>
+      </div>
+    </section>
+
+    <!-- Alerts + Raw Message Stream -->
+    <section class="grid-sidebar">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">异常阈值配置与实时告警记录</div>
+            <div class="card-sub">超阈值自动标红定位站点并记录告警</div>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="field"><label>高温上限 ℃</label><input id="thTempH" type="number" value="24" /></div>
+          <div class="field"><label>低温下限 ℃</label><input id="thTempL" type="number" value="0" /></div>
+        </div>
+        <div class="form-row">
+          <div class="field"><label>高湿上限 %</label><input id="thHumH" type="number" value="95" /></div>
+          <div class="field"><label>低压下限 hPa</label><input id="thPresL" type="number" value="990" /></div>
+        </div>
+        <button class="btn btn-sm" style="width:100%;margin-bottom:12px;" onclick="saveThresholds()">应用告警阈值</button>
+        <div class="table-wrap" style="max-height:220px;">
+          <table>
+            <thead><tr><th>时间</th><th>站点</th><th>告警内容</th></tr></thead>
+            <tbody id="alertBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">实时订阅报文流 (最近 80 条)</div>
+            <div class="card-sub">展示接收到的 MQTT Topic、QoS 等级与 JSON 有效载荷</div>
+          </div>
+        </div>
+        <div class="table-wrap" style="max-height:360px;">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:55px;">#</th>
+                <th style="width:82px;">接收时间</th>
+                <th style="width:210px;">Topic 主题</th>
+                <th style="width:55px;">QoS</th>
+                <th>Payload 载荷</th>
+              </tr>
+            </thead>
+            <tbody id="msgBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let mapChart = echarts.init(document.getElementById("mapChart"));
+    let liveChart = echarts.init(document.getElementById("liveChart"));
+    let selectedStation = "ST01";
+    let selectInit = false;
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      setTimeout(() => el.classList.remove("show"), 2500);
+    }
+
+    async function connectBroker() {
+      const body = {
+        broker_host: document.getElementById("brokerHost").value.trim(),
+        broker_port: parseInt(document.getElementById("brokerPort").value || "1883", 10),
+        client_id: document.getElementById("clientId").value.trim()
+      };
+      const res = await fetch("/api/connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      }).then(r => r.json());
+      showToast(res.message);
+      refresh();
+    }
+
+    async function disconnectBroker() {
+      const res = await fetch("/api/disconnect", { method: "POST" }).then(r => r.json());
+      showToast(res.message);
+      refresh();
+    }
+
+    async function subscribeTopic(topicOverride = null) {
+      const topic = topicOverride || document.getElementById("topicInput").value.trim();
+      const qos = parseInt(document.getElementById("topicQos").value, 10);
+      const res = await fetch("/api/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ topic, qos })
+      }).then(r => r.json());
+      showToast(res.message);
+      refresh();
+    }
+
+    function quickSub(t) {
+      document.getElementById("topicInput").value = t;
+      subscribeTopic(t);
+    }
+
+    async function unsubscribeTopic(topic) {
+      const res = await fetch("/api/unsubscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ topic, qos: 0 })
+      }).then(r => r.json());
+      showToast(res.message);
+      refresh();
+    }
+
+    async function saveThresholds() {
+      const body = {
+        temp_high: parseFloat(document.getElementById("thTempH").value),
+        temp_low: parseFloat(document.getElementById("thTempL").value),
+        hum_high: parseFloat(document.getElementById("thHumH").value),
+        hum_low: 20.0,
+        pres_high: 1035.0,
+        pres_low: parseFloat(document.getElementById("thPresL").value)
+      };
+      await fetch("/api/thresholds", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      showToast("告警阈值已更新");
+    }
+
+    async function clearBuffers() {
+      await fetch("/api/clear", { method: "POST" });
+      showToast("实时缓存已清空");
+      refresh();
+    }
+
+    function onStationChange() {
+      selectedStation = document.getElementById("stationSelect").value;
+      refresh();
+    }
+
+    mapChart.on("click", params => {
+      if (params && params.data && params.data.station_id) {
+        selectedStation = params.data.station_id;
+        document.getElementById("stationSelect").value = selectedStation;
+        showToast("已切换监控站点：" + params.data.name);
+        refresh();
+      }
+    });
+
+    function renderMap(stations) {
+      const points = stations.map(s => {
+        const isSel = s.station_id === selectedStation;
+        const color = s.alert_active ? "#ef4444" : (s.online ? (isSel ? "#f59e0b" : "#22c55e") : "#64748b");
+        return {
+          name: `${s.station_id} ${s.name}`,
+          station_id: s.station_id,
+          value: [s.lng, s.lat, s.temperature ?? 0],
+          station: s,
+          symbolSize: isSel ? 24 : 18,
+          itemStyle: { color, borderColor: "#ffffff", borderWidth: isSel ? 2.5 : 1 }
+        };
+      });
+
+      mapChart.setOption({
+        backgroundColor: "transparent",
+        tooltip: {
+          trigger: "item",
+          formatter: p => {
+            const s = p.data.station;
+            return `<strong>${s.station_id} · ${s.name}</strong> (${s.zone})<br/>
+              坐标：${s.lng.toFixed(4)}°E, ${s.lat.toFixed(4)}°N (海拔 ${s.altitude_m}m)<br/>
+              状态：${s.online ? (s.alert_active ? '<span style="color:#f87171">告警中</span>' : '<span style="color:#4ade80">在线</span>') : '待机'}<br/>
+              温度：<b>${s.temperature ?? "--"} ℃</b> &nbsp; 湿度：<b>${s.humidity ?? "--"} %RH</b><br/>
+              气压：<b>${s.pressure ?? "--"} hPa</b><br/>
+              <span style="color:#94a3b8;font-size:11px;">点击切换至该站实时曲线</span>`;
+          }
+        },
+        grid: { left: 56, right: 28, top: 26, bottom: 44 },
+        xAxis: {
+          name: "经度 (°E)",
+          nameLocation: "middle",
+          nameGap: 26,
+          min: 121.14,
+          max: 121.34,
+          axisLabel: { color: "#94a3b8", formatter: v => v.toFixed(2) },
+          splitLine: { lineStyle: { color: "rgba(148,163,184,0.12)", type: "dashed" } }
+        },
+        yAxis: {
+          name: "纬度 (°N)",
+          min: 31.26,
+          max: 31.39,
+          axisLabel: { color: "#94a3b8", formatter: v => v.toFixed(2) },
+          splitLine: { lineStyle: { color: "rgba(148,163,184,0.12)", type: "dashed" } }
+        },
+        series: [{
+          type: "effectScatter",
+          rippleEffect: { brushType: "stroke", scale: 3.2 },
+          data: points,
+          label: {
+            show: true,
+            position: "top",
+            color: "#e2e8f0",
+            fontSize: 11,
+            formatter: p => {
+              const s = p.data.station;
+              return s.temperature !== null ? `${s.name}\n${s.temperature}℃ / ${s.humidity}%` : s.name;
+            }
+          }
+        }]
+      });
+    }
+
+    function renderLiveChart(hist) {
+      const ts = hist.map(h => (h.timestamp || "").replace("T", " ").slice(5, 16));
+      liveChart.setOption({
+        backgroundColor: "transparent",
+        tooltip: { trigger: "axis" },
+        legend: { textStyle: { color: "#cbd5e1", fontSize: 12 }, top: 0 },
+        grid: { left: 48, right: 56, top: 34, bottom: 32 },
+        xAxis: { type: "category", data: ts, axisLabel: { color: "#94a3b8", fontSize: 11 } },
+        yAxis: [
+          {
+            type: "value",
+            name: "温度℃ / 湿度%",
+            axisLabel: { color: "#94a3b8" },
+            splitLine: { lineStyle: { color: "rgba(148,163,184,0.12)" } }
+          },
+          {
+            type: "value",
+            name: "气压 hPa",
+            scale: true,
+            axisLabel: { color: "#a78bfa" },
+            splitLine: { show: false }
+          }
+        ],
+        series: [
+          { name: "温度 (℃)", type: "line", smooth: true, showSymbol: false, data: hist.map(h => h.temperature), lineStyle: { color: "#fb7185", width: 2.2 } },
+          { name: "湿度 (%RH)", type: "line", smooth: true, showSymbol: false, data: hist.map(h => h.humidity), lineStyle: { color: "#38bdf8", width: 2.2 } },
+          { name: "气压 (hPa)", type: "line", yAxisIndex: 1, smooth: true, showSymbol: false, data: hist.map(h => h.pressure), lineStyle: { color: "#a78bfa", width: 2, type: "dashed" } }
+        ]
+      });
+    }
+
+    async function refresh() {
+      try {
+        const snap = await fetch(`/api/snapshot?station_id=${encodeURIComponent(selectedStation)}`).then(r => r.json());
+        const dot = document.getElementById("connDot");
+        const txt = document.getElementById("connText");
+        if (snap.connected) {
+          dot.className = "dot online";
+          txt.textContent = `已连接 (${snap.broker_host}:${snap.broker_port})`;
+        } else {
+          dot.className = "dot offline";
+          txt.textContent = "未连接 Broker";
+        }
+
+        const subs = snap.subscriptions || {};
+        document.getElementById("subChips").innerHTML = Object.keys(subs).length
+          ? Object.entries(subs).map(([t, q]) =>
+              `<span class="chip">${t} (QoS ${q}) <button onclick="unsubscribeTopic('${t.replace(/'/g, "\\'")}')">×</button></span>`
+            ).join("")
+          : `<span style="color:#64748b;font-size:12px;">暂无活跃订阅，请先连接 Broker 并添加主题</span>`;
+
+        const stations = snap.stations || [];
+        if (!selectInit && stations.length) {
+          selectInit = true;
+          document.getElementById("stationSelect").innerHTML = stations.map(s =>
+            `<option value="${s.station_id}">${s.station_id} · ${s.name}</option>`
+          ).join("");
+        }
+
+        const cur = stations.find(s => s.station_id === selectedStation) || stations[0];
+        if (cur) {
+          document.getElementById("kpiTemp").textContent = cur.temperature !== null ? `${cur.temperature} ℃` : "-- ℃";
+          document.getElementById("kpiHum").textContent = cur.humidity !== null ? `${cur.humidity} %RH` : "-- %RH";
+          document.getElementById("kpiPres").textContent = cur.pressure !== null ? `${cur.pressure} hPa` : "-- hPa";
+          document.getElementById("kpiStName").textContent = `${cur.station_id} · ${cur.name} (${cur.zone})`;
+          document.getElementById("kpiCoord").textContent = `坐标：${cur.lng.toFixed(4)}°E, ${cur.lat.toFixed(4)}°N`;
+          document.getElementById("kpiTs").textContent = `传感器时间：${cur.timestamp || "等待数据..."}`;
+        }
+
+        document.getElementById("kpiRecv").textContent = (snap.received_count || 0).toLocaleString();
+        const alerts = snap.alerts || [];
+        document.getElementById("kpiAlertCnt").textContent = `实时告警事件：${alerts.length} 条`;
+
+        const banner = document.getElementById("alertBanner");
+        if (alerts.length > 0) {
+          banner.style.display = "block";
+          banner.innerHTML = `<strong>⚠ 最新告警 [${alerts[0].time}]：</strong>${alerts[0].station_name}（${alerts[0].station_id}）触发 ${alerts[0].reasons}`;
+        } else {
+          banner.style.display = "none";
+        }
+
+        renderMap(stations);
+        renderLiveChart(snap.history || []);
+
+        document.getElementById("alertBody").innerHTML = alerts.length
+          ? alerts.map(a => `<tr><td>${a.time}</td><td>${a.station_name}</td><td style="color:#fca5a5;">${a.reasons}</td></tr>`).join("")
+          : `<tr><td colspan="3" style="color:#64748b;text-align:center;">暂无告警</td></tr>`;
+
+        const msgs = snap.messages || [];
+        document.getElementById("msgBody").innerHTML = msgs.length
+          ? msgs.map(m => `<tr><td>${m.seq}</td><td>${m.recv_time}</td><td style="color:#7dd3fc;">${m.topic}</td><td>${m.qos}</td><td style="font-family:monospace;font-size:11px;">${m.payload.replace(/</g, "&lt;")}</td></tr>`).join("")
+          : `<tr><td colspan="5" style="color:#64748b;text-align:center;">等待订阅报文...</td></tr>`;
+      } catch (e) {}
+    }
+
+    window.addEventListener("resize", () => { mapChart.resize(); liveChart.resize(); });
+    refresh();
+    setInterval(refresh, 1000);
+  </script>
+</body>
+</html>

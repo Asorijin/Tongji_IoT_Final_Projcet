@@ -1,0 +1,2 @@
+# Ensure Windows batch files always keep CRLF line endings on clone
+*.bat text eol=crlf

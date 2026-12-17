@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>节点 1/4 · MQTT Broker 代理控制中心</title>
+  <link rel="stylesheet" href="/static/css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge broker">MQ</div>
+      <div>
+        <h1>MQTT Broker 代理与服务控制中心</h1>
+        <div class="subtitle">节点 1/4 · 支持 Eclipse Mosquitto 2.1.4 与局域网跨主机互联 (MQTT 3.1.1)</div>
+      </div>
+    </div>
+    <nav class="nav-links">
+      <a class="nav-pill active" href="http://127.0.0.1:8000" target="_self">1. Broker 代理</a>
+      <a class="nav-pill" href="http://127.0.0.1:8001" target="_blank">2. 发布端 Publisher</a>
+      <a class="nav-pill" href="http://127.0.0.1:8002" target="_blank">3. 订阅端 Subscriber</a>
+      <a class="nav-pill" href="http://127.0.0.1:8003" target="_blank">4. 数据分析与预测端</a>
+    </nav>
+    <div class="status-chip">
+      <span id="statusDot" class="dot"></span>
+      <span id="statusText">检测中...</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="grid-4">
+      <div class="kpi-card">
+        <div class="kpi-label">Broker 运行引擎</div>
+        <div id="kpiEngine" class="kpi-value ok">--</div>
+        <div id="kpiMosqHint" class="kpi-foot">推荐 Eclipse Mosquitto</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">MQTT 监听端口</div>
+        <div id="kpiPort" class="kpi-value hum">1883</div>
+        <div class="kpi-foot">监听 0.0.0.0（局域网可达）</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">本机局域网 IPv4（多机演示填此 IP）</div>
+        <div id="kpiLanIp" class="kpi-value" style="font-size:20px;">127.0.0.1</div>
+        <div class="kpi-foot">其他电脑发布/订阅端填写此地址</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">运行时长</div>
+        <div id="kpiUptime" class="kpi-value pres">0s</div>
+        <div class="kpi-foot">协议标准：OASIS MQTT 3.1.1</div>
+      </div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">MQTT 服务控制</div>
+            <div class="card-sub">一键启停本地或局域网 MQTT 代理服务器</div>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="field">
+            <label>代理引擎</label>
+            <select id="engineSelect">
+              <option value="mosquitto">Eclipse Mosquitto（课程推荐）</option>
+              <option value="embedded">内置纯 Python MQTT 3.1.1 代理（备用）</option>
+            </select>
+          </div>
+          <div class="field" style="max-width:130px;">
+            <label>监听端口</label>
+            <input id="portInput" type="number" value="1883" />
+          </div>
+          <button class="btn btn-success" onclick="startBroker()">启动 Broker</button>
+          <button class="btn btn-danger" onclick="stopBroker()">停止 Broker</button>
+        </div>
+
+        <div style="margin-top:14px;">
+          <div class="kpi-label" style="margin-bottom:8px;">可用连接地址（点击复制，供局域网其他主机配置）：</div>
+          <div id="ipChips" class="chip-group"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">四端逻辑拓扑与跨主机部署指引</div>
+            <div class="card-sub">对应任务书网络结构：Broker / Publisher / Subscriber / Data Analysis</div>
+          </div>
+        </div>
+        <ul class="insight-list">
+          <li><strong>单机演示模式：</strong>本机同时启动 4 个终端，各端 Broker IP 保持 <code>127.0.0.1</code>、端口 <code>1883</code> 即可全链路联调。</li>
+          <li><strong>局域网多机部署模式：</strong>多台电脑接入同一 Wi-Fi / 热点，其他电脑上的发布端、订阅端、数据分析端将 Broker IP 改为本机上方显示的局域网 IP（需放行 Windows 防火墙 TCP 1883）。</li>
+          <li><strong>主题层级规范：</strong><code>iot/region/{station_id}/telemetry</code>、<code>.../temperature</code>、<code>.../humidity</code>、<code>.../pressure</code>、<code>.../meta</code>（支持 <code>+</code> / <code>#</code> 通配符）。</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Broker 实时连接与转发日志</div>
+          <div class="card-sub">实时监控客户端 CONNECT / SUBSCRIBE / PUBLISH / DISCONNECT 事件</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" onclick="clearLogs()">清空日志</button>
+      </div>
+      <div id="logBox" class="log-box"></div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      setTimeout(() => el.classList.remove("show"), 2600);
+    }
+
+    function copyText(txt) {
+      navigator.clipboard?.writeText(txt).then(() => showToast("已复制: " + txt));
+    }
+
+    async function startBroker() {
+      const engine = document.getElementById("engineSelect").value;
+      const port = parseInt(document.getElementById("portInput").value || "1883", 10);
+      const res = await fetch("/api/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ engine, port })
+      }).then(r => r.json());
+      showToast(res.message || (res.ok ? "启动成功" : "启动失败"));
+      refresh();
+    }
+
+    async function stopBroker() {
+      const res = await fetch("/api/stop", { method: "POST" }).then(r => r.json());
+      showToast(res.message || "已停止");
+      refresh();
+    }
+
+    async function clearLogs() {
+      await fetch("/api/logs/clear", { method: "POST" });
+      refresh();
+    }
+
+    function fmtUptime(sec) {
+      const h = Math.floor(sec / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      const s = sec % 60;
+      if (h > 0) return `${h}h ${m}m ${s}s`;
+      if (m > 0) return `${m}m ${s}s`;
+      return `${s}s`;
+    }
+
+    async function refresh() {
+      try {
+        const [st, lg] = await Promise.all([
+          fetch("/api/status").then(r => r.json()),
+          fetch("/api/logs?limit=200").then(r => r.json())
+        ]);
+        const dot = document.getElementById("statusDot");
+        const txt = document.getElementById("statusText");
+        if (st.running) {
+          dot.className = "dot online";
+          txt.textContent = `运行中 (${st.engine.toUpperCase()} :${st.port})`;
+        } else {
+          dot.className = "dot offline";
+          txt.textContent = "已停止";
+        }
+        document.getElementById("kpiEngine").textContent =
+          st.engine === "mosquitto" ? "Mosquitto 2.1.4" :
+          st.engine === "embedded" ? "内置 MQTT 3.1.1" :
+          st.engine === "external" ? "外部 Broker" : "未运行";
+        document.getElementById("kpiMosqHint").textContent = st.mosquitto_available
+          ? "已检测到本地便携版 mosquitto.exe"
+          : "未检测到 mosquitto.exe，可使用内置代理";
+        document.getElementById("kpiPort").textContent = st.port;
+        const primaryIp = (st.lan_ips && st.lan_ips.length) ? st.lan_ips[0] : "127.0.0.1";
+        document.getElementById("kpiLanIp").textContent = primaryIp;
+        document.getElementById("kpiUptime").textContent = fmtUptime(st.uptime_sec || 0);
+
+        const ips = ["127.0.0.1", ...(st.lan_ips || [])];
+        document.getElementById("ipChips").innerHTML = ips.map(ip =>
+          `<span class="chip" style="cursor:pointer;" onclick="copyText('${ip}')">${ip}:${st.port} 📋</span>`
+        ).join("");
+
+        const box = document.getElementById("logBox");
+        const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+        box.innerHTML = (lg.logs || []).map(l => `<div class="log-line">${l.replace(/</g, "&lt;")}</div>`).join("");
+        if (atBottom) box.scrollTop = box.scrollHeight;
+      } catch (e) {}
+    }
+
+    refresh();
+    setInterval(refresh, 1500);
+  </script>
+</body>
+</html>

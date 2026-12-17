@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>节点 2/4 · MQTT 传感器数据发布端 (Publisher)</title>
+  <link rel="stylesheet" href="/static/css/style.css" />
+  <script src="/static/js/echarts.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge pub">PUB</div>
+      <div>
+        <h1>MQTT 传感器数据发布端 (Publisher)</h1>
+        <div class="subtitle">节点 2/4 · 原始数据解析清洗 · 5 区域定位节点模拟 · 实时/倍速发布控制</div>
+      </div>
+    </div>
+    <nav class="nav-links">
+      <a class="nav-pill" href="http://127.0.0.1:8000" target="_blank">1. Broker 代理</a>
+      <a class="nav-pill active" href="http://127.0.0.1:8001" target="_self">2. 发布端 Publisher</a>
+      <a class="nav-pill" href="http://127.0.0.1:8002" target="_blank">3. 订阅端 Subscriber</a>
+      <a class="nav-pill" href="http://127.0.0.1:8003" target="_blank">4. 数据分析与预测端</a>
+    </nav>
+    <div class="status-chip">
+      <span id="connDot" class="dot offline"></span>
+      <span id="connText">未连接 Broker</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Connection Bar -->
+    <section class="card" style="margin-bottom:18px;">
+      <div class="form-row" style="margin-bottom:0;">
+        <div class="field">
+          <label>MQTT Broker IP 地址（局域网可填主机 IP）</label>
+          <input id="brokerHost" type="text" value="127.0.0.1" />
+        </div>
+        <div class="field" style="max-width:110px;">
+          <label>端口</label>
+          <input id="brokerPort" type="number" value="1883" />
+        </div>
+        <div class="field" style="max-width:180px;">
+          <label>Client ID</label>
+          <input id="clientId" type="text" value="iot_publisher_01" />
+        </div>
+        <div class="field" style="max-width:150px;">
+          <label>缺失值清洗策略</label>
+          <select id="cleanMode" onchange="changeCleanMode()">
+            <option value="interpolate">线性插值修复 (推荐)</option>
+            <option value="drop">直接剔除缺失行</option>
+          </select>
+        </div>
+        <button class="btn btn-success" onclick="connectBroker()">连接 Broker</button>
+        <button class="btn btn-ghost" onclick="disconnectBroker()">断开</button>
+      </div>
+    </section>
+
+    <!-- KPI Row -->
+    <section class="grid-4">
+      <div class="kpi-card">
+        <div class="kpi-label">已发布 MQTT 报文总数</div>
+        <div id="kpiSent" class="kpi-value ok">0</div>
+        <div id="kpiRate" class="kpi-foot">当前速率：0.0 msg/s</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">当前发布进度</div>
+        <div id="kpiProgress" class="kpi-value hum">0 / 0</div>
+        <div class="progress-bar"><div id="progressFill" class="progress-fill" style="width:0%;"></div></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">最近一条发布值（温度 / 湿度 / 气压）</div>
+        <div id="kpiLastVal" class="kpi-value temp" style="font-size:19px;">--</div>
+        <div id="kpiLastTs" class="kpi-foot">传感器时间戳：--</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">原始数据清洗概况</div>
+        <div id="kpiClean" class="kpi-value pres" style="font-size:20px;">8,222 条</div>
+        <div id="kpiMissing" class="kpi-foot">检测并修复 49 处缺失值</div>
+      </div>
+    </section>
+
+    <section class="grid-sidebar">
+      <!-- Left Control Column -->
+      <div style="display:flex;flex-direction:column;gap:18px;">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">回放发布参数与站点选择</div>
+              <div class="card-sub">选择模拟的地理监测站点与 MQTT QoS 级别</div>
+            </div>
+          </div>
+          <div id="stationList" style="margin-bottom:12px;"></div>
+          <div class="form-row">
+            <div class="field">
+              <label>QoS 等级</label>
+              <select id="qosSelect">
+                <option value="0">QoS 0 (最多一次)</option>
+                <option value="1" selected>QoS 1 (至少一次)</option>
+                <option value="2">QoS 2 (仅一次)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>发布间隔 (ms)</label>
+              <input id="intervalMs" type="number" value="250" min="10" max="5000" />
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="field">
+              <label>每次步进条数 (加速回放)</label>
+              <input id="batchSize" type="number" value="2" min="1" max="100" />
+            </div>
+            <div class="field">
+              <label>同步发布分指标主题</label>
+              <select id="splitTopics">
+                <option value="true" selected>是 (telemetry + 温/湿/压)</option>
+                <option value="false">仅 telemetry 聚合主题</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row" style="margin-top:6px;">
+            <button id="btnStart" class="btn btn-success" style="flex:1;" onclick="startPublish()">▶ 开始发布</button>
+            <button id="btnPause" class="btn btn-warn" onclick="pausePublish()">⏸ 暂停/继续</button>
+            <button class="btn btn-danger" onclick="stopPublish()">⏹ 停止</button>
+          </div>
+          <div class="form-row" style="margin-bottom:0;">
+            <button class="btn btn-ghost btn-sm" style="flex:1;" onclick="stepPublish()">⏭ 单步发送 1 批</button>
+            <button class="btn btn-purple btn-sm" style="flex:1;" onclick="fastReplay()">⚡ 极速回放 (50条/50ms)</button>
+            <button class="btn btn-ghost btn-sm" onclick="resetPublish()">↺ 重置</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">手动发布与异常告警注入</div>
+              <div class="card-sub">用于答辩演示订阅端实时阈值告警触发</div>
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="field">
+              <label>目标站点</label>
+              <select id="manualStation"></select>
+            </div>
+            <div class="field" style="max-width:90px;">
+              <label>温度 ℃</label>
+              <input id="manualTemp" type="number" step="0.1" value="21.5" />
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="field">
+              <label>湿度 %RH</label>
+              <input id="manualHum" type="number" step="0.5" value="62.0" />
+            </div>
+            <div class="field">
+              <label>气压 hPa</label>
+              <input id="manualPres" type="number" step="0.5" value="1012.5" />
+            </div>
+          </div>
+          <div class="form-row" style="margin-bottom:0;">
+            <button class="btn btn-sm" style="flex:1;" onclick="publishManual(false)">发送手动报文</button>
+            <button class="btn btn-danger btn-sm" style="flex:1;" onclick="injectAnomaly()">⚠ 注入高温低压异常</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Charts & Logs Column -->
+      <div style="display:flex;flex-direction:column;gap:18px;">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">MQTT 发布吞吐速率监控 (msg/s)</div>
+              <div class="card-sub">实时展示发布端推送至 Broker 的报文速率</div>
+            </div>
+          </div>
+          <div id="rateChart" class="chart-box" style="height:220px;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">实时发布报文日志</div>
+              <div class="card-sub">主题格式：<code>iot/region/{station_id}/telemetry</code> 与分指标主题</div>
+            </div>
+          </div>
+          <div id="logBox" class="log-box" style="height:340px;"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let rateChart = echarts.init(document.getElementById("rateChart"));
+    let stationsRendered = false;
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      setTimeout(() => el.classList.remove("show"), 2600);
+    }
+
+    function getSelectedStations() {
+      const boxes = document.querySelectorAll('input[name="stCheck"]:checked');
+      return Array.from(boxes).map(b => b.value);
+    }
+
+    async function connectBroker() {
+      const body = {
+        broker_host: document.getElementById("brokerHost").value.trim(),
+        broker_port: parseInt(document.getElementById("brokerPort").value || "1883", 10),
+        client_id: document.getElementById("clientId").value.trim()
+      };
+      const res = await fetch("/api/connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      }).then(r => r.json());
+      showToast(res.message);
+      refresh();
+    }
+
+    async function disconnectBroker() {
+      const res = await fetch("/api/disconnect", { method: "POST" }).then(r => r.json());
+      showToast(res.message);
+      refresh();
+    }
+
+    async function changeCleanMode() {
+      const clean_mode = document.getElementById("cleanMode").value;
+      const res = await fetch("/api/dataset/clean_mode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clean_mode })
+      }).then(r => r.json());
+      showToast("数据清洗策略已切换为: " + clean_mode);
+      refresh();
+    }
+
+    async function startPublish(customOpts = null) {
+      const stations = getSelectedStations();
+      if (!stations.length) {
+        showToast("请至少勾选一个监测站点");
+        return;
+      }
+      const body = customOpts || {
+        stations,
+        qos: parseInt(document.getElementById("qosSelect").value, 10),
+        interval_ms: parseInt(document.getElementById("intervalMs").value, 10),
+        batch_per_tick: parseInt(document.getElementById("batchSize").value, 10),
+        publish_split_topics: document.getElementById("splitTopics").value === "true"
+      };
+      const res = await fetch("/api/publish/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      }).then(r => r.json());
+      showToast(res.message);
+      refresh();
+    }
+
+    function fastReplay() {
+      const stations = getSelectedStations();
+      document.getElementById("intervalMs").value = 50;
+      document.getElementById("batchSize").value = 50;
+      startPublish({
+        stations: stations.length ? stations : ["ST01"],
+        qos: 0,
+        interval_ms: 50,
+        batch_per_tick: 50,
+        publish_split_topics: false
+      });
+    }
+
+    async function pausePublish() {
+      const res = await fetch("/api/publish/pause", { method: "POST" }).then(r => r.json());
+      showToast(res.message);
+      refresh();
+    }
+
+    async function stopPublish() {
+      const res = await fetch("/api/publish/stop", { method: "POST" }).then(r => r.json());
+      showToast(res.message);
+      refresh();
+    }
+
+    async function stepPublish() {
+      const qos = parseInt(document.getElementById("qosSelect").value, 10);
+      const res = await fetch(`/api/publish/step?qos=${qos}`, { method: "POST" }).then(r => r.json());
+      showToast(res.ok ? `已单步发送 ${res.sent} 条报文` : res.message);
+      refresh();
+    }
+
+    async function resetPublish() {
+      const res = await fetch("/api/publish/reset", { method: "POST" }).then(r => r.json());
+      showToast(res.message);
+      refresh();
+    }
+
+    async function publishManual(isAnomaly) {
+      const body = {
+        station_id: document.getElementById("manualStation").value,
+        temperature: parseFloat(document.getElementById("manualTemp").value),
+        humidity: parseFloat(document.getElementById("manualHum").value),
+        pressure: parseFloat(document.getElementById("manualPres").value),
+        qos: parseInt(document.getElementById("qosSelect").value, 10),
+        is_anomaly: isAnomaly
+      };
+      const res = await fetch("/api/publish/manual", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      }).then(r => r.json());
+      showToast(res.ok ? (isAnomaly ? "已注入异常报警报文！" : "手动报文已发布") : res.message);
+      refresh();
+    }
+
+    function injectAnomaly() {
+      document.getElementById("manualTemp").value = 34.8;
+      document.getElementById("manualHum").value = 97.5;
+      document.getElementById("manualPres").value = 982.0;
+      publishManual(true);
+    }
+
+    async function refresh() {
+      try {
+        const [st, lg] = await Promise.all([
+          fetch("/api/status").then(r => r.json()),
+          fetch("/api/logs?limit=120").then(r => r.json())
+        ]);
+
+        const dot = document.getElementById("connDot");
+        const txt = document.getElementById("connText");
+        if (st.connected) {
+          dot.className = st.publishing ? (st.paused ? "dot warn" : "dot online") : "dot online";
+          txt.textContent = st.publishing
+            ? (st.paused ? `已暂停 (${st.broker_host}:${st.broker_port})` : `发布中 (${st.broker_host}:${st.broker_port})`)
+            : `已连接 (${st.broker_host}:${st.broker_port})`;
+        } else {
+          dot.className = "dot offline";
+          txt.textContent = "未连接 Broker";
+        }
+
+        if (!stationsRendered && st.stations) {
+          stationsRendered = true;
+          document.getElementById("stationList").innerHTML = st.stations.map(s => `
+            <label class="station-check">
+              <input type="checkbox" name="stCheck" value="${s.station_id}" checked />
+              <div>
+                <strong>${s.station_id} · ${s.name}</strong>
+                <div style="color:#94a3b8;font-size:11px;">${s.zone} | (${s.lng.toFixed(4)}°E, ${s.lat.toFixed(4)}°N)</div>
+              </div>
+            </label>
+          `).join("");
+          document.getElementById("manualStation").innerHTML = st.stations.map(s =>
+            `<option value="${s.station_id}">${s.station_id} · ${s.name}</option>`
+          ).join("");
+        }
+
+        document.getElementById("kpiSent").textContent = (st.sent_messages || 0).toLocaleString();
+        document.getElementById("kpiRate").textContent = `当前速率：${st.publish_rate_mps || 0} msg/s`;
+        document.getElementById("kpiProgress").textContent = `${st.current_index} / ${st.total_records} (${st.progress_pct}%)`;
+        document.getElementById("progressFill").style.width = `${st.progress_pct}%`;
+
+        if (st.last_published) {
+          const lp = st.last_published;
+          document.getElementById("kpiLastVal").textContent = `${lp.temperature}℃ / ${lp.humidity}% / ${lp.pressure}hPa`;
+          document.getElementById("kpiLastTs").textContent = `${lp.station_name} · ${lp.timestamp}`;
+        }
+
+        if (st.dataset_stats) {
+          const ds = st.dataset_stats;
+          document.getElementById("kpiClean").textContent = `${ds.valid_records.toLocaleString()} 条`;
+          document.getElementById("kpiMissing").textContent =
+            `缺失：温${ds.missing.temperature} / 湿${ds.missing.humidity} / 压${ds.missing.pressure}（模式：${ds.clean_mode}）`;
+        }
+
+        const rh = st.rate_history || [];
+        rateChart.setOption({
+          backgroundColor: "transparent",
+          tooltip: { trigger: "axis" },
+          grid: { left: 48, right: 18, top: 20, bottom: 28 },
+          xAxis: { type: "category", data: rh.map(x => x.time), axisLabel: { color: "#94a3b8", fontSize: 11 } },
+          yAxis: { type: "value", name: "msg/s", axisLabel: { color: "#94a3b8" }, splitLine: { lineStyle: { color: "rgba(148,163,184,0.12)" } } },
+          series: [{
+            type: "line",
+            smooth: true,
+            showSymbol: false,
+            data: rh.map(x => x.mps),
+            lineStyle: { color: "#38bdf8", width: 2.5 },
+            areaStyle: { color: "rgba(56,189,248,0.18)" }
+          }]
+        });
+
+        const box = document.getElementById("logBox");
+        box.innerHTML = (lg.logs || []).slice().reverse().map(l =>
+          `<div class="log-line ${l.level}">[${l.time}] [${l.level}] ${l.topic ? `(${l.topic}) ` : ""}${l.text}</div>`
+        ).join("");
+      } catch (e) {}
+    }
+
+    window.addEventListener("resize", () => rateChart.resize());
+    refresh();
+    setInterval(refresh, 1000);
+  </script>
+</body>
+</html>

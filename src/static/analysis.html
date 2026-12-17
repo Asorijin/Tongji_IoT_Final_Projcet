@@ -1,0 +1,731 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>节点 4/4 · 物联网数据处理、存储与分析预测端</title>
+  <link rel="stylesheet" href="/static/css/style.css" />
+  <script src="/static/js/echarts.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge ana">AI</div>
+      <div>
+        <h1>物联网数据处理、本地存储与分析预测端</h1>
+        <div class="subtitle">节点 4/4 · MQTT 订阅入库 (SQLite) · 多参数相关性分析 · 时序拟合与未来预测</div>
+      </div>
+    </div>
+    <nav class="nav-links">
+      <a class="nav-pill" href="http://127.0.0.1:8000" target="_blank">1. Broker 代理</a>
+      <a class="nav-pill" href="http://127.0.0.1:8001" target="_blank">2. 发布端 Publisher</a>
+      <a class="nav-pill" href="http://127.0.0.1:8002" target="_blank">3. 订阅端 Subscriber</a>
+      <a class="nav-pill active" href="http://127.0.0.1:8003" target="_self">4. 数据分析与预测端</a>
+    </nav>
+    <div class="status-chip">
+      <span id="connDot" class="dot offline"></span>
+      <span id="connText">未订阅入库</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Ingestion & Local SQLite Storage Bar -->
+    <section class="card" style="margin-bottom:18px;">
+      <div class="form-row" style="margin-bottom:0;">
+        <div class="field" style="max-width:170px;">
+          <label>MQTT Broker IP</label>
+          <input id="brokerHost" type="text" value="127.0.0.1" />
+        </div>
+        <div class="field" style="max-width:95px;">
+          <label>端口</label>
+          <input id="brokerPort" type="number" value="1883" />
+        </div>
+        <div class="field" style="max-width:220px;">
+          <label>入库订阅主题</label>
+          <input id="subTopic" type="text" value="iot/region/+/telemetry" />
+        </div>
+        <button class="btn btn-success" onclick="connectIngest()">连接并自动入库</button>
+        <button class="btn btn-ghost" onclick="disconnectIngest()">断开</button>
+        <button class="btn btn-purple" onclick="seedDataset()">⚡ 快速导入历史全量数据入库</button>
+        <a class="btn btn-ghost" href="/api/db/export.csv" target="_blank" style="text-decoration:none;">⬇ 导出 CSV</a>
+        <button class="btn btn-danger btn-sm" onclick="clearDb()">清空库</button>
+      </div>
+    </section>
+
+    <!-- SQLite KPI Summary -->
+    <section class="grid-4">
+      <div class="kpi-card">
+        <div class="kpi-label">本地 SQLite 已存储记录数</div>
+        <div id="kpiRows" class="kpi-value ok">0</div>
+        <div id="kpiDbSize" class="kpi-foot">数据库体积：0 KB（实时接收 0 条）</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">温度统计（均值 / 范围）</div>
+        <div id="kpiTempStat" class="kpi-value temp" style="font-size:20px;">--</div>
+        <div class="kpi-foot">单位：℃ 摄氏度</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">相对湿度统计（均值 / 范围）</div>
+        <div id="kpiHumStat" class="kpi-value hum" style="font-size:20px;">--</div>
+        <div class="kpi-foot">单位：%RH 相对湿度</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">气压统计与时间跨度</div>
+        <div id="kpiPresStat" class="kpi-value pres" style="font-size:20px;">--</div>
+        <div id="kpiSpan" class="kpi-foot">时间范围：--</div>
+      </div>
+    </section>
+
+    <!-- Main Analysis Tabs -->
+    <div class="tabs">
+      <button class="tab-btn active" onclick="switchTab('tabHistory', this)">1. 历史趋势与日周期分析</button>
+      <button class="tab-btn" onclick="switchTab('tabCorr', this)">2. 多参数相关性分析</button>
+      <button class="tab-btn" onclick="switchTab('tabForecast', this)">3. 时序模拟拟合与未来预测</button>
+      <button class="tab-btn" onclick="switchTab('tabSpatial', this)">4. 区域多站点空间对比</button>
+    </div>
+
+    <!-- TAB 1: History & Diurnal -->
+    <section id="tabHistory" class="tab-pane active">
+      <div class="card" style="margin-bottom:18px;">
+        <div class="card-header">
+          <div>
+            <div class="card-title">历史温/湿/压全时序曲线与滑动平均平滑</div>
+            <div class="card-sub">支持滚轮/滑块自由缩放时间窗口，自动对比原始值与移动平均趋势线</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <select id="histStation" style="width:170px;" onchange="loadHistory()"></select>
+            <select id="maWindow" style="width:130px;" onchange="loadHistory()">
+              <option value="1">无平滑 (原始)</option>
+              <option value="12" selected>12 点移动平均</option>
+              <option value="24">24 点移动平均</option>
+              <option value="48">48 点移动平均</option>
+            </select>
+            <button class="btn btn-sm" onclick="loadHistory()">刷新图表</button>
+          </div>
+        </div>
+        <div id="historyChart" class="chart-box-tall"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">24 小时典型日变化周期特征</div>
+              <div class="card-sub">按小时聚合统计温度与相对湿度的昼夜反向波动规律</div>
+            </div>
+          </div>
+          <div id="diurnalChart" class="chart-box"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">描述性统计摘要表</div>
+              <div class="card-sub">当前选中站点已入库数据的分布分位数与离散程度</div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>传感器参数</th><th>样本数</th><th>均值</th><th>标准差</th><th>最小值</th><th>中位数</th><th>最大值</th></tr>
+              </thead>
+              <tbody id="descStatsBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: Correlation Analysis -->
+    <section id="tabCorr" class="tab-pane">
+      <div class="card" style="margin-bottom:18px;">
+        <div class="card-header">
+          <div>
+            <div class="card-title">多参数相关性分析（Pearson / Spearman 相关矩阵）</div>
+            <div class="card-sub">定量揭示区域温度、相对湿度与大气气压之间的物理耦合关系</div>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <select id="corrStation" style="width:170px;" onchange="loadCorrelation()"></select>
+            <button class="btn btn-sm" onclick="loadCorrelation()">重新计算关联</button>
+          </div>
+        </div>
+        <div class="grid-2" style="margin-bottom:0;">
+          <div>
+            <div id="heatmapChart" class="chart-box"></div>
+          </div>
+          <div>
+            <div class="card-title" style="margin-bottom:10px;">自动关联性结论解读</div>
+            <ul id="corrInsights" class="insight-list" style="margin-bottom:14px;"></ul>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>参数对</th><th>Pearson r</th><th>Spearman ρ</th><th>拟合优度 R²</th><th>线性回归方程</th></tr></thead>
+                <tbody id="corrTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <div class="card"><div class="card-title" style="margin-bottom:8px;">温度 vs 湿度 散点与回归线</div><div id="scatterTH" class="chart-box" style="height:290px;"></div></div>
+        <div class="card"><div class="card-title" style="margin-bottom:8px;">温度 vs 气压 散点与回归线</div><div id="scatterTP" class="chart-box" style="height:290px;"></div></div>
+        <div class="card"><div class="card-title" style="margin-bottom:8px;">湿度 vs 气压 散点与回归线</div><div id="scatterHP" class="chart-box" style="height:290px;"></div></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: Time-Series Fitting & Future Forecasting -->
+    <section id="tabForecast" class="tab-pane">
+      <div class="card" style="margin-bottom:18px;">
+        <div class="form-row" style="margin-bottom:0;">
+          <div class="field">
+            <label>监测站点</label>
+            <select id="fcStation"></select>
+          </div>
+          <div class="field">
+            <label>预测目标参数</label>
+            <select id="fcMetric">
+              <option value="temperature">温度 (℃)</option>
+              <option value="humidity">相对湿度 (%RH)</option>
+              <option value="pressure">大气气压 (hPa)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>预测拟合模型</label>
+            <select id="fcModel">
+              <option value="ensemble" selected>双模型融合 (傅里叶岭回归 + 梯度提升树)</option>
+              <option value="ridge">傅里叶周期 + 滞后岭回归 (Fourier-Lag Ridge)</option>
+              <option value="gbr">直方图梯度提升回归树 (HistGBR)</option>
+            </select>
+          </div>
+          <div class="field" style="max-width:130px;">
+            <label>验证集比例</label>
+            <select id="fcSplit">
+              <option value="0.15">15%</option>
+              <option value="0.2" selected>20%</option>
+              <option value="0.3">30%</option>
+            </select>
+          </div>
+          <div class="field" style="max-width:140px;">
+            <label>未来预测时长</label>
+            <select id="fcHorizon">
+              <option value="24">未来 24 小时 (1天)</option>
+              <option value="48">未来 48 小时 (2天)</option>
+              <option value="72" selected>未来 72 小时 (3天)</option>
+              <option value="120">未来 120 小时 (5天)</option>
+              <option value="168">未来 168 小时 (7天)</option>
+            </select>
+          </div>
+          <button id="btnRunFc" class="btn btn-success" onclick="runForecast()">▶ 运行拟合与未来预测</button>
+        </div>
+      </div>
+
+      <section class="grid-4">
+        <div class="kpi-card">
+          <div class="kpi-label">验证集决定系数 R² (拟合优度)</div>
+          <div id="fcR2" class="kpi-value ok">--</div>
+          <div class="kpi-foot">越接近 1.0 表示拟合越精准</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">均方根误差 RMSE</div>
+          <div id="fcRmse" class="kpi-value temp">--</div>
+          <div class="kpi-foot">与原物理量纲一致</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">平均绝对误差 MAE</div>
+          <div id="fcMae" class="kpi-value hum">--</div>
+          <div id="fcMape" class="kpi-foot">平均绝对百分比误差 MAPE：--</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">未来预测区间均值 / 范围</div>
+          <div id="fcFutureStat" class="kpi-value pres" style="font-size:19px;">--</div>
+          <div id="fcFutureRange" class="kpi-foot">预测时段：--</div>
+        </div>
+      </section>
+
+      <div class="card" style="margin-bottom:18px;">
+        <div class="card-header">
+          <div>
+            <div class="card-title">历史真实曲线 vs 模拟拟合曲线 vs 未来多步预测曲线（含 95% 置信区间）</div>
+            <div id="fcSubtitle" class="card-sub">点击上方“运行拟合与未来预测”生成完整拟合验证与外推预测</div>
+          </div>
+        </div>
+        <div id="forecastChart" class="chart-box-tall"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">多算法验证集拟合精度横向对比</div>
+              <div class="card-sub">同一时间切分下的 R² / RMSE / MAE 客观对比</div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>算法模型</th><th>决定系数 R²</th><th>RMSE</th><th>MAE</th></tr></thead>
+              <tbody id="modelCmpBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">验证集拟合残差分布直方图</div>
+              <div class="card-sub">残差集中在 0 附近且近似正态分布，表明模型无显著系统偏差</div>
+            </div>
+          </div>
+          <div id="residChart" class="chart-box" style="height:260px;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: Regional Multi-Station Spatial Comparison -->
+    <section id="tabSpatial" class="tab-pane">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">区域监测站点空间分布与平均温度气泡图</div>
+              <div class="card-sub">体现不同功能区（城建区 / 湿地 / 校园 / 农科区）微气候空间差异</div>
+            </div>
+          </div>
+          <div id="spatialMapChart" class="chart-box"></div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">各站点温/湿/压历史均值横向对比</div>
+              <div class="card-sub">基于本地 SQLite 多站点汇聚结果自动生成</div>
+            </div>
+          </div>
+          <div id="spatialBarChart" class="chart-box"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">各监测站入库统计明细</div>
+            <div class="card-sub">包含地理位置经纬度、数据量与关键气象统计指标</div>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>站点编号</th><th>站点名称</th><th>功能区</th><th>经纬度</th><th>入库条数</th><th>平均温度 ℃</th><th>平均湿度 %RH</th><th>平均气压 hPa</th><th>最新时间</th></tr>
+            </thead>
+            <tbody id="spatialTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const charts = {
+      history: echarts.init(document.getElementById("historyChart")),
+      diurnal: echarts.init(document.getElementById("diurnalChart")),
+      heatmap: echarts.init(document.getElementById("heatmapChart")),
+      scatterTH: echarts.init(document.getElementById("scatterTH")),
+      scatterTP: echarts.init(document.getElementById("scatterTP")),
+      scatterHP: echarts.init(document.getElementById("scatterHP")),
+      forecast: echarts.init(document.getElementById("forecastChart")),
+      resid: echarts.init(document.getElementById("residChart")),
+      spatialMap: echarts.init(document.getElementById("spatialMapChart")),
+      spatialBar: echarts.init(document.getElementById("spatialBarChart")),
+    };
+
+    let stationSelectorsInit = false;
+    let lastDbSummary = null;
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      setTimeout(() => el.classList.remove("show"), 2800);
+    }
+
+    function switchTab(tabId, btn) {
+      document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
+      document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+      document.getElementById(tabId).classList.add("active");
+      btn.classList.add("active");
+      setTimeout(() => {
+        Object.values(charts).forEach(c => c.resize());
+        if (tabId === "tabHistory") loadHistory();
+        if (tabId === "tabCorr") loadCorrelation();
+        if (tabId === "tabForecast") runForecast();
+        if (tabId === "tabSpatial" && lastDbSummary) renderSpatial(lastDbSummary.stations || []);
+      }, 60);
+    }
+
+    async function connectIngest() {
+      const body = {
+        broker_host: document.getElementById("brokerHost").value.trim(),
+        broker_port: parseInt(document.getElementById("brokerPort").value || "1883", 10),
+        topic: document.getElementById("subTopic").value.trim(),
+        qos: 1
+      };
+      const res = await fetch("/api/connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      }).then(r => r.json());
+      showToast(res.message);
+      refreshStatus();
+    }
+
+    async function disconnectIngest() {
+      const res = await fetch("/api/disconnect", { method: "POST" }).then(r => r.json());
+      showToast(res.message);
+      refreshStatus();
+    }
+
+    async function seedDataset() {
+      showToast("正在导入并清洗 5 站点历史数据至 SQLite，请稍候...");
+      const res = await fetch("/api/db/seed", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ stations: ["ST01", "ST02", "ST03", "ST04", "ST05"], max_records: 8222 })
+      }).then(r => r.json());
+      showToast(res.message || "导入完成");
+      await refreshStatus();
+      loadHistory();
+    }
+
+    async function clearDb() {
+      if (!confirm("确定清空本地 SQLite 数据库中的所有记录吗？")) return;
+      const res = await fetch("/api/db/clear", { method: "POST" }).then(r => r.json());
+      showToast(res.message);
+      refreshStatus();
+    }
+
+    async function refreshStatus() {
+      try {
+        const st = await fetch("/api/status").then(r => r.json());
+        const dot = document.getElementById("connDot");
+        const txt = document.getElementById("connText");
+        if (st.connected) {
+          dot.className = "dot online";
+          txt.textContent = `订阅入库中 (${st.broker_host}:${st.broker_port})`;
+        } else {
+          dot.className = "dot offline";
+          txt.textContent = "未订阅入库";
+        }
+
+        if (!stationSelectorsInit && st.stations) {
+          stationSelectorsInit = true;
+          const opts = st.stations.map(s => `<option value="${s.station_id}">${s.station_id} · ${s.name}</option>`).join("");
+          ["histStation", "corrStation", "fcStation"].forEach(id => {
+            document.getElementById(id).innerHTML = opts;
+          });
+        }
+
+        const db = st.db_summary;
+        lastDbSummary = db;
+        document.getElementById("kpiRows").textContent = (db.total_rows || 0).toLocaleString();
+        document.getElementById("kpiDbSize").textContent = `SQLite 体积：${db.db_size_kb} KB（本次实时接收 ${st.ingested_live_count} 条）`;
+        document.getElementById("kpiTempStat").textContent = db.temperature.avg !== null
+          ? `${db.temperature.avg}℃ (${db.temperature.min}~${db.temperature.max})` : "--";
+        document.getElementById("kpiHumStat").textContent = db.humidity.avg !== null
+          ? `${db.humidity.avg}% (${db.humidity.min}~${db.humidity.max})` : "--";
+        document.getElementById("kpiPresStat").textContent = db.pressure.avg !== null
+          ? `${db.pressure.avg} hPa` : "--";
+        document.getElementById("kpiSpan").textContent = db.start_time
+          ? `${db.start_time.slice(0, 10)} ~ ${db.end_time.slice(0, 10)} (${db.station_count} 站点)` : "暂无数据，请连接发布端或点击快速导入";
+      } catch (e) {}
+    }
+
+    async function loadHistory() {
+      const sid = document.getElementById("histStation").value || "ST01";
+      const ma = document.getElementById("maWindow").value || "12";
+      const data = await fetch(`/api/history?station_id=${sid}&ma_window=${ma}`).then(r => r.json());
+      if (!data.count) {
+        document.getElementById("descStatsBody").innerHTML = `<tr><td colspan="7" style="text-align:center;color:#64748b;">当前站点暂无入库数据，请启动发布端推送或点击“快速导入历史全量数据入库”</td></tr>`;
+        return;
+      }
+
+      const s = data.series;
+      charts.history.setOption({
+        backgroundColor: "transparent",
+        tooltip: { trigger: "axis" },
+        legend: { textStyle: { color: "#cbd5e1", fontSize: 12 }, top: 0 },
+        grid: { left: 52, right: 62, top: 38, bottom: 62 },
+        dataZoom: [
+          { type: "inside", start: 0, end: 100 },
+          { type: "slider", height: 22, bottom: 10, textStyle: { color: "#94a3b8" } }
+        ],
+        xAxis: { type: "category", data: s.timestamps, axisLabel: { color: "#94a3b8", fontSize: 11 } },
+        yAxis: [
+          { type: "value", name: "温度℃ / 湿度%", axisLabel: { color: "#94a3b8" }, splitLine: { lineStyle: { color: "rgba(148,163,184,0.1)" } } },
+          { type: "value", name: "气压 hPa", scale: true, axisLabel: { color: "#a78bfa" }, splitLine: { show: false } }
+        ],
+        series: [
+          { name: "温度(原始)", type: "line", showSymbol: false, data: s.temperature, lineStyle: { color: "rgba(251,113,133,0.35)", width: 1 } },
+          { name: "温度(平滑)", type: "line", smooth: true, showSymbol: false, data: s.temperature_ma, lineStyle: { color: "#fb7185", width: 2.2 } },
+          { name: "湿度(平滑)", type: "line", smooth: true, showSymbol: false, data: s.humidity_ma, lineStyle: { color: "#38bdf8", width: 2 } },
+          { name: "气压(平滑)", type: "line", yAxisIndex: 1, smooth: true, showSymbol: false, data: s.pressure_ma, lineStyle: { color: "#a78bfa", width: 2, type: "dashed" } }
+        ]
+      });
+
+      const d = data.diurnal;
+      charts.diurnal.setOption({
+        backgroundColor: "transparent",
+        tooltip: { trigger: "axis" },
+        legend: { textStyle: { color: "#cbd5e1" }, top: 0 },
+        grid: { left: 48, right: 54, top: 34, bottom: 30 },
+        xAxis: { type: "category", data: d.hours, axisLabel: { color: "#94a3b8", fontSize: 11 } },
+        yAxis: [
+          { type: "value", name: "温度 ℃", axisLabel: { color: "#fb7185" }, splitLine: { lineStyle: { color: "rgba(148,163,184,0.1)" } } },
+          { type: "value", name: "湿度 %RH", axisLabel: { color: "#38bdf8" }, splitLine: { show: false } }
+        ],
+        series: [
+          { name: "平均温度 (℃)", type: "line", smooth: true, data: d.temperature, lineStyle: { color: "#fb7185", width: 2.5 }, itemStyle: { color: "#fb7185" } },
+          { name: "平均湿度 (%RH)", type: "line", yAxisIndex: 1, smooth: true, data: d.humidity, lineStyle: { color: "#38bdf8", width: 2.5 }, itemStyle: { color: "#38bdf8" } }
+        ]
+      });
+
+      const meta = [
+        ["temperature", "温度 (℃)"],
+        ["humidity", "相对湿度 (%RH)"],
+        ["pressure", "大气气压 (hPa)"]
+      ];
+      document.getElementById("descStatsBody").innerHTML = meta.map(([k, label]) => {
+        const st = data.stats[k];
+        return `<tr><td><strong>${label}</strong></td><td>${st.count}</td><td>${st.mean}</td><td>${st.std}</td><td>${st.min}</td><td>${st.median}</td><td>${st.max}</td></tr>`;
+      }).join("");
+    }
+
+    async function loadCorrelation() {
+      const sid = document.getElementById("corrStation").value || "ST01";
+      const data = await fetch(`/api/correlation?station_id=${sid}`).then(r => r.json());
+      if (data.error) {
+        showToast(data.error);
+        return;
+      }
+
+      const heatData = [];
+      for (let i = 0; i < 3; i++) {
+        for (let j = 0; j < 3; j++) {
+          heatData.push([j, i, data.pearson_matrix[i][j]]);
+        }
+      }
+      charts.heatmap.setOption({
+        backgroundColor: "transparent",
+        tooltip: { position: "top", formatter: p => `${data.labels[p.value[1]]} vs ${data.labels[p.value[0]]}<br/>Pearson r = <b>${p.value[2]}</b>` },
+        grid: { left: 105, right: 26, top: 20, bottom: 58 },
+        xAxis: { type: "category", data: data.labels, axisLabel: { color: "#e2e8f0", fontSize: 12 } },
+        yAxis: { type: "category", data: data.labels, axisLabel: { color: "#e2e8f0", fontSize: 12 } },
+        visualMap: {
+          min: -1, max: 1, calculable: true, orient: "horizontal", left: "center", bottom: 4,
+          inRange: { color: ["#2563eb", "#1e293b", "#ef4444"] },
+          textStyle: { color: "#cbd5e1" }
+        },
+        series: [{
+          type: "heatmap",
+          data: heatData,
+          label: { show: true, color: "#fff", fontSize: 14, fontWeight: "bold" }
+        }]
+      });
+
+      document.getElementById("corrInsights").innerHTML = (data.insights || []).map(x => `<li>${x}</li>`).join("");
+
+      const pairList = [
+        ["temperature_vs_humidity", "scatterTH", "#38bdf8"],
+        ["temperature_vs_pressure", "scatterTP", "#a78bfa"],
+        ["humidity_vs_pressure", "scatterHP", "#34d399"]
+      ];
+      document.getElementById("corrTableBody").innerHTML = pairList.map(([key]) => {
+        const p = data.pairs[key];
+        return `<tr><td>${p.x_label} vs ${p.y_label}</td><td><b>${p.pearson_r}</b></td><td>${p.spearman_rho}</td><td>${p.r2}</td><td style="font-family:monospace;">${p.equation}</td></tr>`;
+      }).join("");
+
+      pairList.forEach(([key, chartKey, col]) => {
+        const p = data.pairs[key];
+        charts[chartKey].setOption({
+          backgroundColor: "transparent",
+          tooltip: { trigger: "item" },
+          grid: { left: 52, right: 18, top: 22, bottom: 38 },
+          xAxis: { type: "value", name: p.x_label, nameLocation: "middle", nameGap: 24, scale: true, axisLabel: { color: "#94a3b8" }, splitLine: { lineStyle: { color: "rgba(148,163,184,0.1)" } } },
+          yAxis: { type: "value", name: p.y_label, scale: true, axisLabel: { color: "#94a3b8" }, splitLine: { lineStyle: { color: "rgba(148,163,184,0.1)" } } },
+          series: [
+            { name: "观测点", type: "scatter", symbolSize: 4, itemStyle: { color: col, opacity: 0.45 }, data: p.points },
+            { name: "线性回归", type: "line", showSymbol: false, lineStyle: { color: "#f59e0b", width: 2.5 }, data: p.regression_line }
+          ]
+        });
+      });
+    }
+
+    async function runForecast() {
+      const btn = document.getElementById("btnRunFc");
+      btn.disabled = true;
+      btn.textContent = "⏳ 模型训练拟合中...";
+      try {
+        const body = {
+          station_id: document.getElementById("fcStation").value || "ST01",
+          metric: document.getElementById("fcMetric").value,
+          model_type: document.getElementById("fcModel").value,
+          test_ratio: parseFloat(document.getElementById("fcSplit").value),
+          horizon_hours: parseInt(document.getElementById("fcHorizon").value, 10)
+        };
+        const res = await fetch("/api/forecast", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body)
+        }).then(r => r.json());
+
+        if (res.error) {
+          showToast(res.error);
+          return;
+        }
+
+        document.getElementById("fcR2").textContent = res.metrics.r2.toFixed(4);
+        document.getElementById("fcRmse").textContent = res.metrics.rmse;
+        document.getElementById("fcMae").textContent = res.metrics.mae;
+        document.getElementById("fcMape").textContent = `平均绝对百分比误差 MAPE：${res.metrics.mape}%`;
+        document.getElementById("fcFutureStat").textContent = `${res.future_summary.mean} (${res.future_summary.min}~${res.future_summary.max})`;
+        document.getElementById("fcFutureRange").textContent = `${res.future_summary.start} ~ ${res.future_summary.end}`;
+        document.getElementById("fcSubtitle").textContent =
+          `当前模型：${res.model_label} | 训练样本 ${res.train_points}h · 验证样本 ${res.test_points}h · 未来外推 ${res.horizon_hours}h`;
+
+        const c = res.chart;
+        charts.forecast.setOption({
+          backgroundColor: "transparent",
+          tooltip: { trigger: "axis" },
+          legend: { textStyle: { color: "#cbd5e1" }, top: 0 },
+          grid: { left: 54, right: 24, top: 38, bottom: 62 },
+          dataZoom: [
+            { type: "inside", start: 45, end: 100 },
+            { type: "slider", height: 22, bottom: 10, textStyle: { color: "#94a3b8" } }
+          ],
+          xAxis: { type: "category", data: c.timestamps, axisLabel: { color: "#94a3b8", fontSize: 11 } },
+          yAxis: { type: "value", name: res.metric_label, scale: true, axisLabel: { color: "#94a3b8" }, splitLine: { lineStyle: { color: "rgba(148,163,184,0.12)" } } },
+          series: [
+            {
+              name: "历史真实曲线",
+              type: "line",
+              showSymbol: false,
+              data: c.actual,
+              lineStyle: { color: "#38bdf8", width: 2 },
+              markLine: {
+                symbol: "none",
+                lineStyle: { color: "#f59e0b", type: "dashed" },
+                label: { color: "#fcd34d", fontSize: 11 },
+                data: [
+                  { xAxis: res.split_time, name: "验证集起点" },
+                  { xAxis: res.forecast_start, name: "未来预测起点" }
+                ]
+              }
+            },
+            {
+              name: "模型模拟拟合曲线",
+              type: "line",
+              showSymbol: false,
+              data: c.fitted,
+              lineStyle: { color: "#f59e0b", width: 2, type: "dashed" }
+            },
+            {
+              name: "95%置信下界",
+              type: "line",
+              stack: "ci",
+              showSymbol: false,
+              lineStyle: { opacity: 0 },
+              data: c.ci_low,
+              tooltip: { show: false }
+            },
+            {
+              name: "95%置信区间",
+              type: "line",
+              stack: "ci",
+              showSymbol: false,
+              lineStyle: { opacity: 0 },
+              areaStyle: { color: "rgba(34, 197, 94, 0.22)" },
+              data: c.ci_band,
+              tooltip: { show: false }
+            },
+            {
+              name: "未来预测曲线",
+              type: "line",
+              showSymbol: false,
+              data: c.future,
+              lineStyle: { color: "#22c55e", width: 2.6 }
+            }
+          ]
+        });
+
+        document.getElementById("modelCmpBody").innerHTML = (res.model_comparison || []).map(m =>
+          `<tr><td><strong>${m.model}</strong></td><td style="color:#4ade80;font-weight:700;">${m.r2}</td><td>${m.rmse}</td><td>${m.mae}</td></tr>`
+        ).join("");
+
+        charts.resid.setOption({
+          backgroundColor: "transparent",
+          tooltip: { trigger: "axis" },
+          grid: { left: 46, right: 18, top: 20, bottom: 48 },
+          xAxis: { type: "category", data: res.residual_hist.bins, axisLabel: { color: "#94a3b8", fontSize: 10, rotate: 30 } },
+          yAxis: { type: "value", axisLabel: { color: "#94a3b8" }, splitLine: { lineStyle: { color: "rgba(148,163,184,0.1)" } } },
+          series: [{ type: "bar", data: res.residual_hist.counts, itemStyle: { color: "#8b5cf6", borderRadius: [4, 4, 0, 0] } }]
+        });
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "▶ 运行拟合与未来预测";
+      }
+    }
+
+    function renderSpatial(stations) {
+      if (!stations.length) return;
+      charts.spatialMap.setOption({
+        backgroundColor: "transparent",
+        tooltip: {
+          formatter: p => {
+            const s = p.data.st;
+            return `<strong>${s.station_id} · ${s.station_name}</strong> (${s.zone})<br/>
+              坐标：${s.lng.toFixed(4)}°E, ${s.lat.toFixed(4)}°N<br/>
+              入库：${s.count} 条<br/>
+              均温：<b>${s.avg_temp} ℃</b> | 均湿：<b>${s.avg_hum} %RH</b> | 均压：<b>${s.avg_pres} hPa</b>`;
+          }
+        },
+        grid: { left: 56, right: 28, top: 24, bottom: 44 },
+        xAxis: { name: "经度 (°E)", nameLocation: "middle", nameGap: 26, min: 121.14, max: 121.34, axisLabel: { color: "#94a3b8" }, splitLine: { lineStyle: { color: "rgba(148,163,184,0.12)", type: "dashed" } } },
+        yAxis: { name: "纬度 (°N)", min: 31.26, max: 31.39, axisLabel: { color: "#94a3b8" }, splitLine: { lineStyle: { color: "rgba(148,163,184,0.12)", type: "dashed" } } },
+        series: [{
+          type: "scatter",
+          symbolSize: 28,
+          itemStyle: { color: "#f59e0b", borderColor: "#fff", borderWidth: 1.5 },
+          label: { show: true, position: "top", color: "#e2e8f0", fontSize: 11, formatter: p => `${p.data.st.station_name}\n${p.data.st.avg_temp}℃` },
+          data: stations.map(s => ({ value: [s.lng, s.lat, s.avg_temp], st: s }))
+        }]
+      });
+
+      charts.spatialBar.setOption({
+        backgroundColor: "transparent",
+        tooltip: { trigger: "axis" },
+        legend: { textStyle: { color: "#cbd5e1" }, top: 0 },
+        grid: { left: 48, right: 48, top: 34, bottom: 38 },
+        xAxis: { type: "category", data: stations.map(s => s.station_name), axisLabel: { color: "#94a3b8", fontSize: 11 } },
+        yAxis: [
+          { type: "value", name: "温度 ℃", axisLabel: { color: "#fb7185" }, splitLine: { lineStyle: { color: "rgba(148,163,184,0.1)" } } },
+          { type: "value", name: "湿度 %RH", axisLabel: { color: "#38bdf8" }, splitLine: { show: false } }
+        ],
+        series: [
+          { name: "平均温度 (℃)", type: "bar", data: stations.map(s => s.avg_temp), itemStyle: { color: "#fb7185", borderRadius: [4, 4, 0, 0] } },
+          { name: "平均湿度 (%RH)", type: "bar", yAxisIndex: 1, data: stations.map(s => s.avg_hum), itemStyle: { color: "#38bdf8", borderRadius: [4, 4, 0, 0] } }
+        ]
+      });
+
+      document.getElementById("spatialTableBody").innerHTML = stations.map(s =>
+        `<tr><td>${s.station_id}</td><td><strong>${s.station_name}</strong></td><td>${s.zone}</td><td>${s.lng.toFixed(4)}°E, ${s.lat.toFixed(4)}°N</td><td>${s.count.toLocaleString()}</td><td>${s.avg_temp}</td><td>${s.avg_hum}</td><td>${s.avg_pres}</td><td>${s.last_ts}</td></tr>`
+      ).join("");
+    }
+
+    window.addEventListener("resize", () => Object.values(charts).forEach(c => c.resize()));
+
+    (async () => {
+      await refreshStatus();
+      loadHistory();
+      setInterval(refreshStatus, 2500);
+    })();
+  </script>
+</body>
+</html>
