@@ -51,7 +51,7 @@ class BrokerManager:
     def _write_runtime_conf(self, port: int) -> Path:
         broker_dir = get_broker_dir()
         broker_dir.mkdir(parents=True, exist_ok=True)
-        conf_path = broker_dir / "mosquitto_runtime.conf"
+        conf_path = broker_dir / f"mosquitto_runtime_{port}.conf"
         conf_text = (
             f"listener {port} 0.0.0.0\n"
             "protocol mqtt\n"
@@ -82,11 +82,11 @@ class BrokerManager:
                 return {"ok": True, "message": "MQTT Broker 已在运行中", "status": self.status()}
 
             if is_port_open("127.0.0.1", port, timeout=0.4):
-                self._append_log(f"[{time.strftime('%H:%M:%S')}] 端口 {port} 已被外部 Broker 占用，可直接连接使用。")
+                self._append_log(f"[{time.strftime('%H:%M:%S')}] 端口 {port} 已被占用，请确认服务类型或更换端口。")
                 self.port = port
                 return {
-                    "ok": True,
-                    "message": f"检测到端口 {port} 已有 MQTT 服务在监听（外部实例）",
+                    "ok": False,
+                    "message": f"端口 {port} 已被占用，未验证是否为 MQTT 服务",
                     "status": self.status(),
                 }
 
@@ -154,7 +154,7 @@ class BrokerManager:
         mosq_exe = self._find_mosquitto_exe()
         extra = self.embedded.get_stats() if (self.embedded and self.embedded.is_running) else {}
         return {
-            "running": running or external,
+            "running": running,
             "managed": running,
             "external_detected": external,
             "engine": self.engine if running else ("external" if external else "stopped"),

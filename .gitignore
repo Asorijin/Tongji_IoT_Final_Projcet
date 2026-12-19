@@ -14,7 +14,7 @@ dist/
 
 # Runtime SQLite database & generated Mosquitto runtime config
 storage/
-broker/mosquitto/mosquitto_runtime.conf
+broker/mosquitto/mosquitto_runtime*.conf
 
 # IDE / OS files
 .vscode/

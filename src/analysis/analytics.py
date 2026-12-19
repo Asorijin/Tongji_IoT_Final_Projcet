@@ -5,6 +5,7 @@ import math
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
+from scipy.stats import rankdata
 from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
@@ -23,10 +24,7 @@ def _parse_ts(ts_str: str) -> datetime:
 
 
 def _rankdata(arr: np.ndarray) -> np.ndarray:
-    order = np.argsort(arr)
-    ranks = np.empty_like(order, dtype=float)
-    ranks[order] = np.arange(len(arr), dtype=float)
-    return ranks
+    return rankdata(arr, method="average")
 
 
 def _pearson(x: np.ndarray, y: np.ndarray) -> float:
@@ -232,9 +230,11 @@ def compute_correlation_analysis(rows: List[Dict], max_scatter: int = 800) -> Di
 
 
 def _resample_hourly(rows: List[Dict], metric: str) -> Tuple[List[datetime], np.ndarray]:
-    """Resample possibly irregular timestamps to a regular 1-hour grid via bucket averaging + linear interpolation."""
+    """Resample possibly irregular timestamps to a regular 1-hour grid via bucket averaging + causal forward fill."""
     buckets: Dict[datetime, List[float]] = {}
     for r in rows:
+        if r.get("is_interpolated") or r.get("is_anomaly") or r.get("source") == "manual":
+            continue
         dt = _parse_ts(r["timestamp"]).replace(minute=0, second=0, microsecond=0)
         val = r.get(metric)
         if val is not None:
@@ -246,11 +246,8 @@ def _resample_hourly(rows: List[Dict], metric: str) -> Tuple[List[datetime], np.
     t_start = min(buckets.keys())
     t_end = max(buckets.keys())
     total_hours = int((t_end - t_start).total_seconds() // 3600) + 1
-    # Guard against excessively sparse timestamps
     if total_hours > 24 * 365 * 2:
-        sorted_dts = sorted(buckets.keys())
-        vals = np.array([float(np.mean(buckets[d])) for d in sorted_dts], dtype=float)
-        return sorted_dts, vals
+        raise ValueError("数据跨度超过两年，请检查是否混入旧版手动数据，备份后清库并重新导入。")
 
     grid_dts = [t_start + timedelta(hours=h) for h in range(total_hours)]
     raw_vals = np.full(total_hours, np.nan, dtype=float)
@@ -258,13 +255,12 @@ def _resample_hourly(rows: List[Dict], metric: str) -> Tuple[List[datetime], np.
         if dt in buckets:
             raw_vals[idx] = float(np.mean(buckets[dt]))
 
-    valid = ~np.isnan(raw_vals)
-    if np.sum(valid) < 2:
-        return grid_dts, np.nan_to_num(raw_vals, nan=0.0)
-
-    x_all = np.arange(total_hours, dtype=float)
-    filled = np.interp(x_all, x_all[valid], raw_vals[valid])
-    return grid_dts, filled
+    # Carry only information available at prediction time. Never bridge long outages.
+    indices = np.arange(total_hours)
+    last = np.maximum.accumulate(np.where(np.isnan(raw_vals), 0, indices))
+    if np.max(indices - last) > 24:
+        raise ValueError("历史记录存在超过 24 小时的空档，请先导入完整历史数据。")
+    return grid_dts, raw_vals[last]
 
 
 def _build_feature_vector(history: List[float], dt: datetime, step_index: int) -> List[float]:
@@ -308,6 +304,31 @@ def _build_feature_vector(history: List[float], dt: datetime, step_index: int) -
     return feats
 
 
+def _fit_models(X, y):
+    scaler = StandardScaler().fit(X)
+    ridge = Ridge(alpha=5.0).fit(scaler.transform(X), y)
+    tree = HistGradientBoostingRegressor(
+        max_iter=150, learning_rate=0.06, max_depth=5, min_samples_leaf=12, random_state=42
+    ).fit(X, y)
+    return scaler, ridge, tree
+
+
+def _recursive(models, history, last_dt, hours, model_type, metric):
+    scaler, ridge, tree = models
+    buf = list(history)
+    for step in range(1, hours + 1):
+        dt = last_dt + timedelta(hours=step)
+        fv = np.array([_build_feature_vector(buf, dt, len(buf))])
+        if model_type == "ridge":
+            pred = ridge.predict(scaler.transform(fv))[0]
+        elif model_type == "gbr":
+            pred = tree.predict(fv)[0]
+        else:
+            pred = 0.75 * ridge.predict(scaler.transform(fv))[0] + 0.25 * tree.predict(fv)[0]
+        buf.append(float(np.clip(pred, 5, 100) if metric == "humidity" else pred))
+    return np.array(buf[-hours:])
+
+
 def run_forecast_and_fit(
     rows: List[Dict],
     metric: str = "temperature",
@@ -317,16 +338,20 @@ def run_forecast_and_fit(
 ) -> Dict:
     """
     Train forecasting model on hourly resampled series, evaluate fit on held-out validation window,
-    and recursively predict future `horizon_hours` with 95% confidence interval.
+    and recursively predict future `horizon_hours` with a descriptive historical RMSE band.
     """
     if metric not in METRICS:
         return {"error": f"不支持的指标类型: {metric}"}
 
-    grid_dts, values = _resample_hourly(rows, metric)
+    try:
+        grid_dts, values = _resample_hourly(rows, metric)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    horizon_hours = max(12, min(240, int(horizon_hours)))
     n_total = len(values)
-    if n_total < 80:
+    if n_total < 80 + horizon_hours:
         return {
-            "error": f"小时重采样后仅有 {n_total} 个时间点（至少需要 80 小时历史数据才能进行周期拟合与预测，请先接收或导入更多数据）。"
+            "error": f"小时重采样后仅有 {n_total} 个时间点（留出 {horizon_hours} 小时回测后至少需要 80 小时历史数据才能进行周期拟合与预测，请先接收或导入更多数据）。"
         }
 
     min_lag = 48
@@ -350,23 +375,9 @@ def run_forecast_and_fit(
     X_train, y_train = X[:split_idx], y[:split_idx]
     X_test, y_test = X[split_idx:], y[split_idx:]
 
-    scaler = StandardScaler()
-    X_train_s = scaler.fit_transform(X_train)
-    X_test_s = scaler.transform(X_test)
-
-    ridge_model = Ridge(alpha=5.0)
-    ridge_model.fit(X_train_s, y_train)
-    pred_ridge_test = ridge_model.predict(X_test_s)
-    pred_ridge_train = ridge_model.predict(X_train_s)
-
-    gbr_model = HistGradientBoostingRegressor(
-        max_iter=150,
-        learning_rate=0.06,
-        max_depth=5,
-        min_samples_leaf=12,
-        random_state=42,
-    )
-    gbr_model.fit(X_train, y_train)
+    scaler, ridge_model, gbr_model = _fit_models(X_train, y_train)
+    pred_ridge_test = ridge_model.predict(scaler.transform(X_test))
+    pred_ridge_train = ridge_model.predict(scaler.transform(X_train))
     pred_gbr_test = gbr_model.predict(X_test)
     pred_gbr_train = gbr_model.predict(X_train)
 
@@ -416,53 +427,38 @@ def run_forecast_and_fit(
         },
     ]
 
-    # Refit on full series for future multi-step forecast
-    scaler_full = StandardScaler()
-    X_full_s = scaler_full.fit_transform(X)
-    ridge_full = Ridge(alpha=5.0).fit(X_full_s, y)
-    gbr_full = HistGradientBoostingRegressor(
-        max_iter=150, learning_rate=0.06, max_depth=5, min_samples_leaf=12, random_state=42
-    ).fit(X, y)
+    # Independent last-window evaluation. No observed values enter the recursive buffer.
+    cut = n_total - horizon_hours
+    past_models = _fit_models(X[:-horizon_hours], y[:-horizon_hours])
+    held = _recursive(past_models, val_list[:cut], grid_dts[cut - 1], horizon_hours, model_type, metric)
+    observed = {r["timestamp"][:13] for r in rows if not (
+        r.get("is_interpolated") or r.get("is_anomaly") or r.get("source") == "manual"
+    )}
+    mask = np.array([dt.isoformat()[:13] in observed for dt in grid_dts[cut:]])
+    actual = values[cut:]
+    if mask.sum() < 2:
+        return {"error": "留出时段实测点不足，请导入更多数据。"}
+    errors = actual[mask] - held[mask]
+    band = float(np.sqrt(np.mean(errors ** 2)))
+    backtest = {
+        "timestamps": [dt.strftime("%Y-%m-%d %H:%M") for dt in grid_dts[cut:]],
+        "actual": [round(float(v), 2) if ok else None for v, ok in zip(actual, mask)],
+        "predicted": held.round(2).tolist(),
+        "observed": int(mask.sum()),
+        "rmse": round(band, 3),
+        "mae": round(float(np.mean(np.abs(errors))), 3),
+        "r2": round(float(r2_score(actual[mask], held[mask])), 4),
+    }
 
-    horizon_hours = max(12, min(240, int(horizon_hours)))
-    hist_buf = list(val_list)
-    last_dt = grid_dts[-1]
-    future_dts: List[str] = []
-    future_preds: List[float] = []
-    future_upper: List[float] = []
-    future_lower: List[float] = []
-
+    future = _recursive(_fit_models(X, y), val_list, grid_dts[-1], horizon_hours, model_type, metric)
+    future_dts = [(grid_dts[-1] + timedelta(hours=h)).strftime("%Y-%m-%d %H:%M")
+                  for h in range(1, horizon_hours + 1)]
+    future_preds = future.round(2).tolist()
+    lower, upper = future - band, future + band
+    if metric == "humidity":
+        lower, upper = np.maximum(lower, 5), np.minimum(upper, 100)
+    future_lower, future_upper = lower.round(2).tolist(), upper.round(2).tolist()
     residuals = y_test - y_pred_test
-    resid_std = float(np.std(residuals)) if len(residuals) > 2 else 1.0
-
-    for h in range(1, horizon_hours + 1):
-        next_dt = last_dt + timedelta(hours=h)
-        fv = np.array([_build_feature_vector(hist_buf, next_dt, n_total + h - 1)], dtype=float)
-        p_r = float(ridge_full.predict(scaler_full.transform(fv))[0])
-        p_g = float(gbr_full.predict(fv)[0])
-        if model_type == "ridge":
-            pred = p_r
-        elif model_type == "gbr":
-            pred = p_g
-        else:
-            pred = 0.75 * p_r + 0.25 * p_g
-
-        if metric == "humidity":
-            pred = float(np.clip(pred, 5.0, 100.0))
-
-        hist_buf.append(pred)
-        # Expanding 95% confidence band
-        band = 1.96 * resid_std * math.sqrt(1.0 + 0.05 * h)
-        upper = pred + band
-        lower = pred - band
-        if metric == "humidity":
-            upper = min(100.0, upper)
-            lower = max(5.0, lower)
-
-        future_dts.append(next_dt.strftime("%Y-%m-%d %H:%M"))
-        future_preds.append(round(pred, 2))
-        future_upper.append(round(upper, 2))
-        future_lower.append(round(lower, 2))
 
     # Build unified timeline for plotting (last ~360h of train + full test + future horizon for crisp visual)
     train_tail_start = max(0, split_idx - 240)
@@ -523,6 +519,7 @@ def run_forecast_and_fit(
         "horizon_hours": horizon_hours,
         "split_time": split_time_label,
         "forecast_start": forecast_start_label,
+        "backtest": backtest,
         "metrics": {
             "r2": round(r2, 4),
             "rmse": round(rmse, 3),

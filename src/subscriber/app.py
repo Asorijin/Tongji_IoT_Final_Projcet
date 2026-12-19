@@ -7,6 +7,7 @@ geo-location metadata, live streaming charts, and configurable threshold alerts.
 
 from collections import deque
 import json
+import math
 import threading
 import time
 from typing import Deque, Dict, List, Optional
@@ -37,6 +38,7 @@ class SubConnectReq(BaseModel):
 
 
 class TopicReq(BaseModel):
+    replace: bool = False
     topic: str
     qos: int = 1
 
@@ -48,6 +50,11 @@ class AlertThresholdReq(BaseModel):
     hum_low: float = 20.0
     pres_high: float = 1035.0
     pres_low: float = 990.0
+
+
+METRICS = ("temperature", "humidity", "pressure")
+OFFLINE_SECONDS = 10
+ALERT_SECONDS = 6
 
 
 class SubscriberEngine:
@@ -83,7 +90,9 @@ class SubscriberEngine:
         }
 
         self.thresholds = AlertThresholdReq()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._last_seen = {}
+        self._alert_until = {}
 
     def _check_alerts(self, rec: Dict) -> List[str]:
         reasons = []
@@ -117,6 +126,9 @@ class SubscriberEngine:
             parsed = None
 
         with self._lock:
+            # Ignore in-flight traffic from filters already removed in the UI.
+            if self.client and not any(mqtt.topic_matches_sub(t, topic) for t in self.subscriptions):
+                return
             self.received_count += 1
             self.messages.append({
                 "seq": self.received_count,
@@ -132,6 +144,8 @@ class SubscriberEngine:
 
             parts = topic.split("/")
             sid = parsed.get("station_id") or (parts[2] if len(parts) >= 4 else "ST01")
+            if not isinstance(sid, str):
+                return
             if sid not in self.station_latest:
                 self.station_latest[sid] = {
                     "station_id": sid,
@@ -159,51 +173,46 @@ class SubscriberEngine:
                         st[k] = parsed[k]
                 return
 
-            if topic.endswith("/telemetry") or (
-                "temperature" in parsed and "humidity" in parsed and "pressure" in parsed
-            ):
-                st["online"] = True
-                st["temperature"] = parsed.get("temperature")
-                st["humidity"] = parsed.get("humidity")
-                st["pressure"] = parsed.get("pressure")
-                st["timestamp"] = parsed.get("timestamp", now_str)
-                st["msg_count"] += 1
-                if "lng" in parsed and "lat" in parsed:
-                    st["lng"] = float(parsed["lng"])
-                    st["lat"] = float(parsed["lat"])
+            if topic.endswith("/telemetry") or all(k in parsed for k in METRICS):
+                values = {k: parsed[k] for k in METRICS if parsed.get(k) is not None}
+                self._record(sid, str(parsed.get("timestamp", now_str)), values)
+            elif parts[-1] in METRICS:
+                for ts, value in parsed.items():
+                    if len(ts) >= 19 and ts[10] == "T":
+                        self._record(sid, ts, {parts[-1]: value})
 
-                self.station_history[sid].append({
-                    "timestamp": st["timestamp"],
-                    "temperature": st["temperature"],
-                    "humidity": st["humidity"],
-                    "pressure": st["pressure"],
-                })
+    def _record(self, sid, ts, values):
+        try:
+            values = {k: float(v) for k, v in values.items()}
+        except (ValueError, TypeError, OverflowError):
+            return
+        if not values or not all(math.isfinite(v) for v in values.values()):
+            return
+        st = self.station_latest[sid]
+        now = time.monotonic()
+        self._last_seen[sid] = now
+        history = self.station_history[sid]
+        # Combine telemetry and individual metrics for the same observation.
+        if not history or history[-1]["timestamp"] != ts:
+            history.append({"timestamp": ts, **dict.fromkeys(METRICS)})
+            st["msg_count"] += 1
+            st.update(history[-1])
+        point = history[-1]
+        changed = {k: v for k, v in values.items() if v != point[k]}
+        point.update(values)
+        st.update(values)
+        reasons = self._check_alerts(changed)
+        if reasons:
+            self._alert_until[sid] = now + ALERT_SECONDS
+            self.alerts.append({
+                "time": time.strftime("%H:%M:%S"), "sensor_ts": ts, "station_id": sid,
+                "station_name": st["name"], "reasons": "；".join(reasons),
+            })
 
-                reasons = self._check_alerts(parsed)
-                st["alert_active"] = len(reasons) > 0
-                if reasons:
-                    self.alerts.append({
-                        "time": now_str,
-                        "sensor_ts": st["timestamp"],
-                        "station_id": sid,
-                        "station_name": st["name"],
-                        "reasons": "；".join(reasons),
-                    })
-            else:
-                # Single-metric split topic: {"2014-02-13T...": "3.0", "station_id": ...}
-                metric_key = parts[-1] if parts else ""
-                if metric_key in ("temperature", "humidity", "pressure"):
-                    for k, v in parsed.items():
-                        if k not in ("station_id", "station_name", "lng", "lat", "unit"):
-                            try:
-                                val = float(v)
-                                st["online"] = True
-                                st[metric_key] = val
-                                st["timestamp"] = k
-                                st["msg_count"] += 1
-                            except Exception:
-                                pass
-                            break
+    def _offline(self):
+        with self._lock:
+            self._last_seen.clear()
+            self._alert_until.clear()
 
     def connect(self, req: SubConnectReq) -> Dict:
         self.disconnect()
@@ -238,13 +247,17 @@ class SubscriberEngine:
 
         def on_disconnect(c, userdata, disconnect_flags, reason_code, properties):
             self.connected = False
+            self._offline()
 
         def on_message(c, userdata, msg):
             try:
                 payload_str = msg.payload.decode("utf-8", errors="replace")
             except Exception:
                 payload_str = str(msg.payload)
-            self._ingest_message(msg.topic, payload_str, msg.qos, msg.retain)
+            try:
+                self._ingest_message(msg.topic, payload_str, msg.qos, msg.retain)
+            except (ValueError, TypeError, OverflowError):
+                return
 
         client.on_connect = on_connect
         client.on_disconnect = on_disconnect
@@ -273,18 +286,30 @@ class SubscriberEngine:
                 pass
             self.client = None
         self.connected = False
+        self._offline()
         return {"ok": True, "message": "已断开连接"}
 
-    def subscribe(self, topic: str, qos: int = 1) -> Dict:
+    def subscribe(self, topic: str, qos: int = 1, replace: bool = False) -> Dict:
         topic = topic.strip()
         if not topic:
             return {"ok": False, "message": "主题过滤器不能为空"}
         if not self.connected or not self.client:
             return {"ok": False, "message": "请先连接 MQTT Broker"}
         q = max(0, min(2, int(qos)))
-        self.client.subscribe(topic, qos=q)
-        self.subscriptions[topic] = q
-        return {"ok": True, "message": f"已订阅主题 '{topic}' (QoS {q})", "subscriptions": self.subscriptions}
+        with self._lock:
+            try:
+                result, _ = self.client.subscribe(topic, qos=q)
+            except ValueError as exc:
+                return {"ok": False, "message": str(exc)}
+            if result != mqtt.MQTT_ERR_SUCCESS:
+                return {"ok": False, "message": mqtt.error_string(result)}
+            self.subscriptions[topic] = q
+            if replace:
+                for old in list(self.subscriptions):
+                    if old != topic:
+                        self.unsubscribe(old)
+                self.clear_buffers()
+            return {"ok": True, "message": f"已订阅 {topic} (QoS {q})", "subscriptions": self.subscriptions.copy()}
 
     def unsubscribe(self, topic: str) -> Dict:
         topic = topic.strip()
@@ -295,18 +320,23 @@ class SubscriberEngine:
 
     def clear_buffers(self) -> Dict:
         with self._lock:
+            self._offline()
             self.received_count = 0
             self.messages.clear()
             self.alerts.clear()
             for sid in self.station_history:
                 self.station_history[sid].clear()
-                self.station_latest[sid]["msg_count"] = 0
+                self.station_latest[sid].update(dict.fromkeys(METRICS), timestamp="", msg_count=0, online=False)
                 self.station_latest[sid]["alert_active"] = False
         return {"ok": True, "message": "已清空实时缓存"}
 
     def snapshot(self, station_id: str = "ST01") -> Dict:
         with self._lock:
-            hist = list(self.station_history.get(station_id, []))
+            now = time.monotonic()
+            for sid, st in self.station_latest.items():
+                st["online"] = self.connected and now - self._last_seen.get(sid, -math.inf) < OFFLINE_SECONDS
+                st["alert_active"] = st["online"] and now < self._alert_until.get(sid, 0)
+            hist = [p.copy() for p in self.station_history.get(station_id, [])]
             return {
                 "connected": self.connected,
                 "broker_host": self.broker_host,
@@ -314,7 +344,7 @@ class SubscriberEngine:
                 "client_id": self.client_id,
                 "subscriptions": self.subscriptions,
                 "received_count": self.received_count,
-                "stations": list(self.station_latest.values()),
+                "stations": [s.copy() for s in self.station_latest.values()],
                 "selected_station": station_id,
                 "history": hist,
                 "messages": list(self.messages)[-80:][::-1],
@@ -354,7 +384,7 @@ def create_app() -> FastAPI:
 
     @app.post("/api/subscribe")
     def api_subscribe(req: TopicReq):
-        return JSONResponse(engine.subscribe(req.topic, req.qos))
+        return JSONResponse(engine.subscribe(req.topic, req.qos, req.replace))
 
     @app.post("/api/unsubscribe")
     def api_unsubscribe(req: TopicReq):

@@ -6,6 +6,7 @@
   <title>节点 4/4 · 物联网数据处理、存储与分析预测端</title>
   <link rel="stylesheet" href="/static/css/style.css" />
   <script src="/static/js/echarts.min.js"></script>
+  <script src="/static/js/nodes.js" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -17,10 +18,10 @@
       </div>
     </div>
     <nav class="nav-links">
-      <a class="nav-pill" href="http://127.0.0.1:8000" target="_blank">1. Broker 代理</a>
-      <a class="nav-pill" href="http://127.0.0.1:8001" target="_blank">2. 发布端 Publisher</a>
-      <a class="nav-pill" href="http://127.0.0.1:8002" target="_blank">3. 订阅端 Subscriber</a>
-      <a class="nav-pill active" href="http://127.0.0.1:8003" target="_self">4. 数据分析与预测端</a>
+      <a class="nav-pill" href="/" data-port="8000" target="_blank">1. Broker 代理</a>
+      <a class="nav-pill" href="/" data-port="8001" target="_blank">2. 发布端 Publisher</a>
+      <a class="nav-pill" href="/" data-port="8002" target="_blank">3. 订阅端 Subscriber</a>
+      <a class="nav-pill active" href="/" data-port="8003" target="_self">4. 数据分析与预测端</a>
     </nav>
     <div class="status-chip">
       <span id="connDot" class="dot offline"></span>
@@ -219,19 +220,24 @@
         </div>
       </div>
 
+      <div class="card" style="margin-bottom:18px;">
+        <div class="card-title">历史留出回测 · 连续多步预测</div>
+        <div id="btSummary" class="card-sub">仅用留出段之前的数据训练，每一步将预测值用于下一步。空缺小时不参与回测评分。</div>
+        <div id="btChart" class="chart-box"></div>
+      </div>
       <section class="grid-4">
         <div class="kpi-card">
-          <div class="kpi-label">验证集决定系数 R² (拟合优度)</div>
+          <div class="kpi-label">单步验证集决定系数 R² (拟合优度)</div>
           <div id="fcR2" class="kpi-value ok">--</div>
           <div class="kpi-foot">越接近 1.0 表示拟合越精准</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">均方根误差 RMSE</div>
+          <div class="kpi-label">单步 RMSE</div>
           <div id="fcRmse" class="kpi-value temp">--</div>
           <div class="kpi-foot">与原物理量纲一致</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">平均绝对误差 MAE</div>
+          <div class="kpi-label">单步 MAE</div>
           <div id="fcMae" class="kpi-value hum">--</div>
           <div id="fcMape" class="kpi-foot">平均绝对百分比误差 MAPE：--</div>
         </div>
@@ -245,10 +251,11 @@
       <div class="card" style="margin-bottom:18px;">
         <div class="card-header">
           <div>
-            <div class="card-title">历史真实曲线 vs 模拟拟合曲线 vs 未来多步预测曲线（含 95% 置信区间）</div>
+            <div class="card-title">历史观测、单步拟合与未来多步预测</div>
             <div id="fcSubtitle" class="card-sub">点击上方“运行拟合与未来预测”生成完整拟合验证与外推预测</div>
           </div>
         </div>
+        <div class="card-sub">绿色阴影为未来预测值上下各一个同长度回测 RMSE，仅供参考，不代表置信水平。湿度限制在 5–100% 内。</div>
         <div id="forecastChart" class="chart-box-tall"></div>
       </div>
 
@@ -256,7 +263,7 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <div class="card-title">多算法验证集拟合精度横向对比</div>
+              <div class="card-title">多算法单步验证集拟合精度横向对比</div>
               <div class="card-sub">同一时间切分下的 R² / RMSE / MAE 客观对比</div>
             </div>
           </div>
@@ -331,6 +338,7 @@
       scatterTH: echarts.init(document.getElementById("scatterTH")),
       scatterTP: echarts.init(document.getElementById("scatterTP")),
       scatterHP: echarts.init(document.getElementById("scatterHP")),
+      backtest: echarts.init(document.getElementById("btChart")),
       forecast: echarts.init(document.getElementById("forecastChart")),
       resid: echarts.init(document.getElementById("residChart")),
       spatialMap: echarts.init(document.getElementById("spatialMapChart")),
@@ -423,10 +431,11 @@
           });
         }
 
+        if (st.write_error) showToast("入库失败，正在重试：" + st.write_error);
         const db = st.db_summary;
         lastDbSummary = db;
         document.getElementById("kpiRows").textContent = (db.total_rows || 0).toLocaleString();
-        document.getElementById("kpiDbSize").textContent = `SQLite 体积：${db.db_size_kb} KB（本次实时接收 ${st.ingested_live_count} 条）`;
+        document.getElementById("kpiDbSize").textContent = `SQLite 体积：${db.db_size_kb} KB（实时 ${st.ingested_live_count} · 待写 ${st.pending} · 跳过手动或无效 ${st.skipped}）`;
         document.getElementById("kpiTempStat").textContent = db.temperature.avg !== null
           ? `${db.temperature.avg}℃ (${db.temperature.min}~${db.temperature.max})` : "--";
         document.getElementById("kpiHumStat").textContent = db.humidity.avg !== null
@@ -560,7 +569,14 @@
 
     async function runForecast() {
       const btn = document.getElementById("btnRunFc");
+      if (btn.disabled) return;
       btn.disabled = true;
+      charts.backtest.clear();
+      charts.forecast.clear();
+      charts.resid.clear();
+      document.getElementById("modelCmpBody").replaceChildren();
+      for (const id of ["fcR2","fcRmse","fcMae","fcMape","fcFutureStat","fcFutureRange","fcSubtitle","btSummary"])
+        document.getElementById(id).textContent = "--";
       btn.textContent = "⏳ 模型训练拟合中...";
       try {
         const body = {
@@ -590,6 +606,19 @@
         document.getElementById("fcSubtitle").textContent =
           `当前模型：${res.model_label} | 训练样本 ${res.train_points}h · 验证样本 ${res.test_points}h · 未来外推 ${res.horizon_hours}h`;
 
+        const b = res.backtest;
+        document.getElementById("btSummary").textContent =
+          `${res.metric_label} · ${b.timestamps[0]} 至 ${b.timestamps.at(-1)} · 递归 ${res.horizon_hours} 小时，实测 ${b.observed} 点 · RMSE ${b.rmse} · MAE ${b.mae} · R² ${b.r2}`;
+        charts.backtest.setOption({
+          tooltip: {trigger:"axis"}, legend:{textStyle:{color:"#cbd5e1"}},
+          grid:{left:65, right:25, bottom:40, top:36},
+          xAxis:{type:"category", data:b.timestamps, axisLabel:{color:"#94a3b8"}},
+          yAxis:{type:"value", scale:true, axisLabel:{color:"#94a3b8"}},
+          series:[
+            {name:"留出实测",type:"line",data:b.actual,showSymbol:false,color:"#38bdf8"},
+            {name:"连续预测",type:"line",data:b.predicted,showSymbol:false,color:"#f59e0b",lineStyle:{type:"dashed"}}
+          ]
+        });
         const c = res.chart;
         charts.forecast.setOption({
           backgroundColor: "transparent",
@@ -620,25 +649,25 @@
               }
             },
             {
-              name: "模型模拟拟合曲线",
+              name: "单步拟合曲线",
               type: "line",
               showSymbol: false,
               data: c.fitted,
               lineStyle: { color: "#f59e0b", width: 2, type: "dashed" }
             },
             {
-              name: "95%置信下界",
+              name: "参考下界",
               type: "line",
-              stack: "ci",
+              stack: "ci", stackStrategy: "all",
               showSymbol: false,
               lineStyle: { opacity: 0 },
               data: c.ci_low,
               tooltip: { show: false }
             },
             {
-              name: "95%置信区间",
+              name: "回测误差参考",
               type: "line",
-              stack: "ci",
+              stack: "ci", stackStrategy: "all",
               showSymbol: false,
               lineStyle: { opacity: 0 },
               areaStyle: { color: "rgba(34, 197, 94, 0.22)" },
@@ -667,6 +696,8 @@
           yAxis: { type: "value", axisLabel: { color: "#94a3b8" }, splitLine: { lineStyle: { color: "rgba(148,163,184,0.1)" } } },
           series: [{ type: "bar", data: res.residual_hist.counts, itemStyle: { color: "#8b5cf6", borderRadius: [4, 4, 0, 0] } }]
         });
+      } catch (e) {
+        showToast("预测失败，请检查服务和历史记录");
       } finally {
         btn.disabled = false;
         btn.textContent = "▶ 运行拟合与未来预测";

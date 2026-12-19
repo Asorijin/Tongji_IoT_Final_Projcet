@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>节点 1/4 · MQTT Broker 代理控制中心</title>
   <link rel="stylesheet" href="/static/css/style.css" />
+  <script src="/static/js/nodes.js" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -16,10 +17,10 @@
       </div>
     </div>
     <nav class="nav-links">
-      <a class="nav-pill active" href="http://127.0.0.1:8000" target="_self">1. Broker 代理</a>
-      <a class="nav-pill" href="http://127.0.0.1:8001" target="_blank">2. 发布端 Publisher</a>
-      <a class="nav-pill" href="http://127.0.0.1:8002" target="_blank">3. 订阅端 Subscriber</a>
-      <a class="nav-pill" href="http://127.0.0.1:8003" target="_blank">4. 数据分析与预测端</a>
+      <a class="nav-pill active" href="/" data-port="8000" target="_self">1. Broker 代理</a>
+      <a class="nav-pill" href="/" data-port="8001" target="_blank">2. 发布端 Publisher</a>
+      <a class="nav-pill" href="/" data-port="8002" target="_blank">3. 订阅端 Subscriber</a>
+      <a class="nav-pill" href="/" data-port="8003" target="_blank">4. 数据分析与预测端</a>
     </nav>
     <div class="status-chip">
       <span id="statusDot" class="dot"></span>
@@ -167,12 +168,12 @@
           txt.textContent = `运行中 (${st.engine.toUpperCase()} :${st.port})`;
         } else {
           dot.className = "dot offline";
-          txt.textContent = "已停止";
+          txt.textContent = st.external_detected ? "端口占用，未托管" : "已停止";
         }
         document.getElementById("kpiEngine").textContent =
           st.engine === "mosquitto" ? "Mosquitto 2.1.4" :
           st.engine === "embedded" ? "内置 MQTT 3.1.1" :
-          st.engine === "external" ? "外部 Broker" : "未运行";
+          st.engine === "external" ? "端口占用" : "未运行";
         document.getElementById("kpiMosqHint").textContent = st.mosquitto_available
           ? "已检测到本地便携版 mosquitto.exe"
           : "未检测到 mosquitto.exe，可使用内置代理";

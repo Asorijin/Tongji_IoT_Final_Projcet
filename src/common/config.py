@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 # Default ports
-DEFAULT_MQTT_PORT = 1883
+DEFAULT_MQTT_PORT = int(os.getenv("IOT_MQTT_PORT", "1883"))
 DEFAULT_BROKER_UI_PORT = 8000
 DEFAULT_PUBLISHER_UI_PORT = 8001
 DEFAULT_SUBSCRIBER_UI_PORT = 8002
@@ -57,7 +57,9 @@ def get_data_dir() -> Path:
 
 def get_storage_dir() -> Path:
     base = get_base_dir()
-    if (base.parent / "storage").exists():
+    if os.getenv("IOT_STORAGE_DIR"):
+        return Path(os.environ["IOT_STORAGE_DIR"])
+    if getattr(sys, "frozen", False) and (base.parent / "storage").exists():
         return base.parent / "storage"
     d = base / "storage"
     d.mkdir(parents=True, exist_ok=True)

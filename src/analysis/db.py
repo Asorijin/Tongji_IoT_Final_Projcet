@@ -58,40 +58,7 @@ class SensorDatabase:
                 conn.close()
 
     def upsert_reading(self, rec: Dict) -> None:
-        with self._lock:
-            conn = self._connect()
-            try:
-                conn.execute(
-                    """
-                    INSERT INTO sensor_readings
-                        (station_id, station_name, zone, lng, lat, timestamp, temperature, humidity, pressure, is_interpolated)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(station_id, timestamp) DO UPDATE SET
-                        temperature = COALESCE(excluded.temperature, sensor_readings.temperature),
-                        humidity = COALESCE(excluded.humidity, sensor_readings.humidity),
-                        pressure = COALESCE(excluded.pressure, sensor_readings.pressure),
-                        station_name = excluded.station_name,
-                        zone = excluded.zone,
-                        lng = excluded.lng,
-                        lat = excluded.lat,
-                        received_at = datetime('now', 'localtime')
-                    """,
-                    (
-                        rec.get("station_id", "ST01"),
-                        rec.get("station_name", "嘉定安亭中心站"),
-                        rec.get("zone", ""),
-                        float(rec.get("lng", 121.1705)),
-                        float(rec.get("lat", 31.2892)),
-                        rec["timestamp"],
-                        rec.get("temperature"),
-                        rec.get("humidity"),
-                        rec.get("pressure"),
-                        1 if rec.get("is_interpolated") else 0,
-                    ),
-                )
-                conn.commit()
-            finally:
-                conn.close()
+        self.bulk_upsert([rec])
 
     def bulk_upsert(self, records: List[Dict]) -> int:
         if not records:
@@ -114,6 +81,8 @@ class SensorDatabase:
         with self._lock:
             conn = self._connect()
             try:
+                conn.execute("BEGIN IMMEDIATE")
+                before = conn.execute("SELECT COUNT(*) FROM sensor_readings").fetchone()[0]
                 conn.executemany(
                     """
                     INSERT INTO sensor_readings
@@ -122,12 +91,15 @@ class SensorDatabase:
                     ON CONFLICT(station_id, timestamp) DO UPDATE SET
                         temperature = COALESCE(excluded.temperature, sensor_readings.temperature),
                         humidity = COALESCE(excluded.humidity, sensor_readings.humidity),
-                        pressure = COALESCE(excluded.pressure, sensor_readings.pressure)
+                        pressure = COALESCE(excluded.pressure, sensor_readings.pressure),
+                        is_interpolated = excluded.is_interpolated,
+                        received_at = datetime('now', 'localtime')
                     """,
                     rows,
                 )
+                added = conn.execute("SELECT COUNT(*) FROM sensor_readings").fetchone()[0] - before
                 conn.commit()
-                return len(rows)
+                return added
             finally:
                 conn.close()
 

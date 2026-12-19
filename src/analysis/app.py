@@ -9,6 +9,9 @@ and provides interactive dashboards for:
 """
 
 import json
+import logging
+import math
+from datetime import datetime
 import threading
 import time
 from typing import Dict, List, Optional
@@ -64,23 +67,79 @@ class AnalysisEngine:
         self.ingested_live_count = 0
         self._buffer: List[Dict] = []
         self._buf_lock = threading.Lock()
+        self._write_lock = threading.Lock()
+        self.skipped = 0
+        self.write_error = ""
         self._stop_flush = threading.Event()
         self._flush_thread = threading.Thread(target=self._flush_loop, daemon=True)
         self._flush_thread.start()
 
-    def _flush_loop(self) -> None:
-        while not self._stop_flush.is_set():
-            time.sleep(0.4)
-            batch: List[Dict] = []
+    def ingest(self, data: Dict) -> None:
+        # Demo messages remain visible on the live monitor only.
+        try:
+            if data.get("source") == "manual" or data.get("is_anomaly"):
+                raise ValueError("demo")
+            datetime.strptime(data["timestamp"], "%Y-%m-%dT%H:%M:%S")
+            if not isinstance(data.get("station_id"), str) or not data["station_id"]:
+                raise ValueError("station")
+            for key in ("temperature", "humidity", "pressure", "lng", "lat"):
+                if key in ("lng", "lat") and key not in data:
+                    continue
+                data[key] = float(data[key])
+                if not math.isfinite(data[key]):
+                    raise ValueError(key)
+            for key in ("station_name", "zone"):
+                if key in data and not isinstance(data[key], str):
+                    raise ValueError(key)
+        except (ValueError, KeyError, TypeError, OverflowError):
             with self._buf_lock:
-                if self._buffer:
-                    batch = self._buffer[:]
-                    self._buffer.clear()
-            if batch:
-                try:
-                    self.db.bulk_upsert(batch)
-                except Exception:
-                    pass
+                self.skipped += 1
+            return
+        with self._buf_lock:
+            self._buffer.append(data)
+            self.ingested_live_count += 1
+
+    def flush(self) -> bool:
+        with self._write_lock:
+            with self._buf_lock:
+                batch = self._buffer[:]
+            if not batch:
+                return True
+            try:
+                self.db.bulk_upsert(batch)
+            except Exception as exc:
+                if self.write_error != str(exc):
+                    logging.exception("SQLite write failed, retaining pending readings")
+                self.write_error = str(exc)
+                return False
+            with self._buf_lock:
+                del self._buffer[:len(batch)]
+                self.write_error = ""
+            return True
+
+    def _flush_loop(self) -> None:
+        while not self._stop_flush.wait(0.4):
+            self.flush()
+
+    def clear(self) -> None:
+        with self._write_lock, self._buf_lock:
+            self.db.clear_all()
+            self._buffer.clear()
+            self.ingested_live_count = self.skipped = 0
+            self.write_error = ""
+
+    def shutdown(self) -> None:
+        self.disconnect()
+        self._stop_flush.set()
+        self._flush_thread.join()
+        for _ in range(3):
+            if self.flush():
+                return
+            time.sleep(0.4)
+        # Preserve uncommitted rows for recovery even on persistent SQLite failure.
+        path = self.db.db_path.with_name(f"pending-{time.time_ns()}.json")
+        path.write_text(json.dumps(self._buffer, ensure_ascii=False), encoding="utf-8")
+        logging.error("Uncommitted readings saved to %s", path)
 
     def connect(self, req: AnalysisConnectReq) -> Dict:
         self.disconnect()
@@ -117,10 +176,7 @@ class AnalysisEngine:
                 return
             if not isinstance(data, dict):
                 return
-            if "timestamp" in data and "temperature" in data and "humidity" in data and "pressure" in data:
-                with self._buf_lock:
-                    self._buffer.append(data)
-                    self.ingested_live_count += 1
+            self.ingest(data)
 
         client.on_connect = on_connect
         client.on_disconnect = on_disconnect
@@ -163,7 +219,8 @@ class AnalysisEngine:
         return {
             "ok": True,
             "inserted": count,
-            "message": f"已快速导入 {count} 条清洗后的多站点历史数据至本地 SQLite 数据库",
+            "processed": len(rows_to_insert),
+            "message": f"处理 {len(rows_to_insert)} 条，新增 {count} 条，更新 {len(rows_to_insert) - count} 条",
         }
 
     def status(self) -> Dict:
@@ -174,6 +231,9 @@ class AnalysisEngine:
             "client_id": self.client_id,
             "subscribed_topic": self.subscribed_topic,
             "ingested_live_count": self.ingested_live_count,
+            "pending": len(self._buffer),
+            "skipped": self.skipped,
+            "write_error": self.write_error,
             "db_summary": self.db.get_summary(),
             "stations": STATIONS,
             "lan_ips": get_lan_ips(),
@@ -190,8 +250,7 @@ def create_app() -> FastAPI:
 
     @app.on_event("shutdown")
     def _on_shutdown():
-        engine._stop_flush.set()
-        engine.disconnect()
+        engine.shutdown()
 
     @app.get("/")
     def index():
@@ -218,8 +277,7 @@ def create_app() -> FastAPI:
 
     @app.post("/api/db/clear")
     def api_clear_db():
-        engine.db.clear_all()
-        engine.ingested_live_count = 0
+        engine.clear()
         return JSONResponse({"ok": True, "message": "已清空本地数据库"})
 
     @app.get("/api/db/export.csv")

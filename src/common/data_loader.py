@@ -168,7 +168,7 @@ class IoTDataset:
         st = STATIONS_MAP.get(station_id, STATIONS[0])
         idx = row.get("index", 0)
         # Small smooth deterministic micro-variation for non-reference stations
-        phase = 0.0 if station_id == "ST01" else math.sin(idx * 0.07 + hash(station_id) % 10) * 0.15
+        phase = 0.0 if station_id == "ST01" else math.sin(idx * 0.07 + int(st["station_id"][2:]) * 1.7) * 0.15
 
         temp = round(row["temperature"] + st["temp_offset"] + phase, 2)
         hum = round(min(100.0, max(5.0, row["humidity"] + st["hum_offset"] - phase * 1.2)), 2)

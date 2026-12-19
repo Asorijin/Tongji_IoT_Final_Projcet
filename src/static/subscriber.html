@@ -6,6 +6,7 @@
   <title>节点 3/4 · MQTT 实时订阅监控端 (Subscriber)</title>
   <link rel="stylesheet" href="/static/css/style.css" />
   <script src="/static/js/echarts.min.js"></script>
+  <script src="/static/js/nodes.js" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -17,10 +18,10 @@
       </div>
     </div>
     <nav class="nav-links">
-      <a class="nav-pill" href="http://127.0.0.1:8000" target="_blank">1. Broker 代理</a>
-      <a class="nav-pill" href="http://127.0.0.1:8001" target="_blank">2. 发布端 Publisher</a>
-      <a class="nav-pill active" href="http://127.0.0.1:8002" target="_self">3. 订阅端 Subscriber</a>
-      <a class="nav-pill" href="http://127.0.0.1:8003" target="_blank">4. 数据分析与预测端</a>
+      <a class="nav-pill" href="/" data-port="8000" target="_blank">1. Broker 代理</a>
+      <a class="nav-pill" href="/" data-port="8001" target="_blank">2. 发布端 Publisher</a>
+      <a class="nav-pill active" href="/" data-port="8002" target="_self">3. 订阅端 Subscriber</a>
+      <a class="nav-pill" href="/" data-port="8003" target="_blank">4. 数据分析与预测端</a>
     </nav>
     <div class="status-chip">
       <span id="connDot" class="dot offline"></span>
@@ -68,7 +69,7 @@
         <button class="btn btn-ghost btn-sm" onclick="quickSub('iot/region/ST01/#')">仅 ST01 站</button>
       </div>
 
-      <div class="kpi-label" style="margin-bottom:6px;">当前生效订阅：</div>
+      <div class="kpi-label" style="margin-bottom:6px;">快捷按钮会替换订阅并清空监控缓存，“+ 订阅主题”可追加。10 秒无数据显示离线，告警保留 6 秒。当前订阅：</div>
       <div id="subChips" class="chip-group"></div>
     </section>
 
@@ -216,7 +217,7 @@
       const res = await fetch("/api/subscribe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ topic, qos })
+        body: JSON.stringify({ topic, qos, replace: topicOverride !== null })
       }).then(r => r.json());
       showToast(res.message);
       refresh();
@@ -296,7 +297,7 @@
             const s = p.data.station;
             return `<strong>${s.station_id} · ${s.name}</strong> (${s.zone})<br/>
               坐标：${s.lng.toFixed(4)}°E, ${s.lat.toFixed(4)}°N (海拔 ${s.altitude_m}m)<br/>
-              状态：${s.online ? (s.alert_active ? '<span style="color:#f87171">告警中</span>' : '<span style="color:#4ade80">在线</span>') : '待机'}<br/>
+              状态：${s.online ? (s.alert_active ? '<span style="color:#f87171">告警中</span>' : '<span style="color:#4ade80">在线</span>') : '离线'}<br/>
               温度：<b>${s.temperature ?? "--"} ℃</b> &nbsp; 湿度：<b>${s.humidity ?? "--"} %RH</b><br/>
               气压：<b>${s.pressure ?? "--"} hPa</b><br/>
               <span style="color:#94a3b8;font-size:11px;">点击切换至该站实时曲线</span>`;
@@ -330,7 +331,7 @@
             fontSize: 11,
             formatter: p => {
               const s = p.data.station;
-              return s.temperature !== null ? `${s.name}\n${s.temperature}℃ / ${s.humidity}%` : s.name;
+              return s.temperature !== null ? `${s.name}\n${s.temperature}℃ / ${s.humidity ?? "--"}%` : s.name;
             }
           }
         }]

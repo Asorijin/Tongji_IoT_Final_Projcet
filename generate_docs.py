@@ -26,6 +26,19 @@ def add_styled_table(doc: Document, headers, rows):
     table = doc.add_table(rows=1 + len(rows), cols=len(headers))
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
     table.style = "Table Grid"
+    table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+    for row in table.rows:
+        row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+    widths = {
+        "项目信息项": [1.6, 5.3], "编号": [0.5, 1.65, 4.75],
+        "逻辑节点": [1.1, 1.75, 1.0, 3.05], "Topic 主题命名": [2.25, 1, 3.65],
+        "参数组合": [1.9, 1.0, 1.1, 0.7, 2.2], "预测指标": [1.25, 0.85, 0.8, 0.7, 0.8, 2.5],
+    }.get(headers[0], [6.9 / len(headers)] * len(headers))
+    table.autofit = False
+    for col, width in zip(table.columns, widths):
+        col.width = Inches(width)
+        for cell in col.cells:
+            cell.width = Inches(width)
     hdr_cells = table.rows[0].cells
     for idx, text in enumerate(headers):
         hdr_cells[idx].text = str(text)
@@ -45,50 +58,79 @@ def add_styled_table(doc: Document, headers, rows):
             for p in cells[c_idx].paragraphs:
                 for r in p.runs:
                     r.font.size = Pt(9.5)
-    doc.add_paragraph()
+    for i, row in enumerate(table.rows):
+        for cell in row.cells:
+            p = cell.paragraphs[0]
+            p.paragraph_format.line_spacing = Pt(13)
+            p.paragraph_format.space_before = Pt(2)
+            p.paragraph_format.space_after = Pt(2)
+            p.paragraph_format.keep_with_next = i == 0
     return table
+
+
+BACKTEST_NOTE = (
+    "ST01 采用截至 2014 年 6 月 5 日 23 时的历史数据训练。连续预测 6 月 6 日至 8 日的 72 个小时，"
+    "每一步只回填模型预测值，留出实测只用于评分。单步验证则逐小时取得前一时刻的观测。"
+    "未来 6 月 9 日至 11 日没有实测对照，不能用单步指标代替其精度。"
+)
+
+
+def backtest_rows(fc):
+    rows = []
+    for key, label in [("temperature", "温度 (℃)"), ("humidity", "湿度 (%RH)"), ("pressure", "气压 (hPa)")]:
+        b = fc[key]["backtest"]
+        rows.append([label, b["observed"], b["rmse"], b["mae"], b["r2"]])
+    return rows
 
 
 def build_docx(metrics: dict):
     doc = Document()
+    section = doc.sections[0]
+    section.left_margin = section.right_margin = Inches(0.8)
+    section.top_margin = section.bottom_margin = Inches(0.7)
+    doc.styles["Heading 1"].paragraph_format.page_break_before = True
+    doc.styles["Heading 2"].paragraph_format.space_before = Pt(8)
 
     # Configure default font for clean Chinese rendering
     normal_style = doc.styles["Normal"]
     normal_style.font.name = "微软雅黑"
     normal_style._element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
     normal_style.font.size = Pt(10.5)
-    normal_style.paragraph_format.line_spacing = 1.25
+    normal_style.paragraph_format.line_spacing = Pt(16)
     normal_style.paragraph_format.space_after = Pt(5)
 
     # Cover Page
-    for _ in range(3):
+    for _ in range(6):
         doc.add_paragraph()
     p_course = doc.add_paragraph()
+    p_course.paragraph_format.line_spacing = Pt(26)
+    p_course.paragraph_format.space_after = Pt(18)
     p_course.alignment = WD_ALIGN_PARAGRAPH.CENTER
     r_c = p_course.add_run("《2026_2027_1 物联网应用概论》期末项目报告")
     r_c.font.size = Pt(15)
     r_c.font.color.rgb = RGBColor(51, 65, 85)
 
     p_title = doc.add_paragraph()
+    p_title.paragraph_format.line_spacing = Pt(32)
+    p_title.paragraph_format.space_after = Pt(18)
     p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
     r_t = p_title.add_run("某区域温度/湿度/气压数据发布订阅及分析处理系统\n需求规格、系统设计与软件使用说明文档")
     r_t.bold = True
-    r_t.font.size = Pt(20)
+    r_t.font.size = Pt(18)
     r_t.font.color.rgb = RGBColor(15, 23, 42)
 
     doc.add_paragraph()
     add_styled_table(
         doc,
-        ["项目信息项", "填写内容（提交前请核对补充）"],
+        ["项目信息项", "项目情况"],
         [
             ["项目名称", "某区域温度/湿度/气压数据发布订阅及分析处理系统"],
-            ["项目组长", "【请填写组长姓名与学号】"],
-            ["小组成员", "【请填写全部 4 名组员姓名与学号】"],
+            ["小组成员", "2353914 韩一墨\n2353957 刘子康\n2354090 王家睿\n2453745 徐亦尘"],
             ["核心协议", "OASIS MQTT 3.1.1（Eclipse Mosquitto 2.1.4）"],
             ["提交日期", "2026 年 12 月 28 日（嘉定校区安楼 A210）"],
         ],
     )
-    doc.add_page_break()
+
 
     # Section 1
     doc.add_heading("1. 项目背景与需求分析", level=1)
@@ -104,7 +146,7 @@ def build_docx(metrics: dict):
         ["R1", "MQTT Broker 代理服务", "基于 Eclipse Mosquitto 2.1.4 部署标准 MQTT 3.1.1 服务端（监听 0.0.0.0:1883），支持匿名/认证接入、QoS 0/1/2 及局域网跨主机互联，并提供内置纯 Python MQTT 3.1.1 备用引擎。"],
         ["R2", "数据发布端 (Publisher)", "读取课程提供的温度/湿度/气压 NDJSON 数据包，完成时间戳排序与缺失值清洗；支持 5 个区域地理位置站点模拟、倍速回放、单步发送、暂停/重置、QoS 切换及异常注入，配备图形界面。"],
         ["R3", "实时订阅端 (Subscriber)", "连接本地或局域网 Broker，支持 MQTT '+' 与 '#' 主题通配符动态订阅/退订；提供交互式区域传感器位置视图、三参数实时流式曲线、自定义阈值告警与报文监控流。"],
-        ["R4", "数据处理与分析预测端", "独立订阅 MQTT 主题并自动写入本地 SQLite 数据库；提供历史趋势与 24h 日周期分析、Pearson/Spearman 相关性热力图与散点回归、多算法时序拟合与未来预测（含 95% 置信区间）及 CSV 导出。"],
+        ["R4", "数据处理与分析预测端", "独立订阅 MQTT 主题并自动写入本地 SQLite 数据库；提供历史趋势与 24h 日周期分析、Pearson/Spearman 相关性热力图与散点回归、多算法时序拟合与未来预测（含历史留出回测）及 CSV 导出。"],
         ["R5", "跨主机部署与独立可执行", "四端均为逻辑与进程独立模块，打包为 Windows 独立可执行文件（.exe），单机或局域网多台主机修改 Broker IP 即可联调演示，全部图表库离线内嵌。"],
     ]
     add_styled_table(doc, ["编号", "需求模块", "核心需求描述"], req_rows)
@@ -168,7 +210,7 @@ def build_docx(metrics: dict):
 
     doc.add_heading("3.3 时序模拟拟合与未来预测算法", level=2)
     doc.add_paragraph(
-        "针对原始观测时间戳间隔不均匀（10~60 分钟不等）的问题，算法首先将目标序列重采样至等间隔 1 小时网格并对极短空洞线性插值，"
+        "针对原始观测时间戳间隔不均匀（1~240 分钟不等）的问题，算法首先剔除标记为插值的记录，再按小时聚合，缺失小时沿用上一时刻数值，"
         "随后构造 21 维物理时序特征：\n"
         "• 多尺度滞后特征：y(t-1), y(t-2), y(t-3), y(t-6), y(t-12), y(t-24), y(t-48)；\n"
         "• 滑动窗口统计与差分特征：6h 均值、24h 均值、24h 标准差、1h 变化率、24h 同比差；\n"
@@ -177,7 +219,7 @@ def build_docx(metrics: dict):
         "（1）傅里叶周期 + 滞后岭回归（Fourier-Lag Ridge，正则化系数 α=5.0，趋势外推稳定）；"
         "（2）直方图梯度提升回归树（HistGradientBoostingRegressor，捕捉非线性波动）；"
         "（3）双模型加权融合模型（0.75×Ridge + 0.25×HistGBR）。"
-        "在完成历史验证集拟合评估后，使用全量历史数据重训并迭代多步外推未来 24~168 小时曲线，同时基于验证残差标准差构造随步长扩张的 95% 置信区间带。"
+        "在完成历史验证集拟合评估后，使用全量历史数据重训并迭代多步外推未来 24~168 小时曲线。预测阴影为同长度回测 RMSE 参考范围，不表示统计置信水平。"
     )
 
     # Section 4: Verified Experimental Results
@@ -205,7 +247,7 @@ def build_docx(metrics: dict):
         for ins in corr.get("insights", []):
             doc.add_paragraph(f"• {ins}")
 
-    doc.add_heading("4.3 时序拟合与未来预测精度实测（80% 训练 / 20% 独立验证）", level=2)
+    doc.add_heading("4.3 滚动单步验证与未来外推（80% 训练 / 20% 独立验证）", level=2)
     if fc:
         fc_rows = []
         for k, label in [("temperature", "温度 (℃)"), ("humidity", "相对湿度 (%RH)"), ("pressure", "大气气压 (hPa)")]:
@@ -221,14 +263,13 @@ def build_docx(metrics: dict):
             ])
         add_styled_table(
             doc,
-            ["预测指标", "验证集 R²", "RMSE", "MAE", "MAPE", "未来 72h 预测均值 (范围)"],
+            ["预测指标", "单步 R²", "RMSE", "MAE", "MAPE", "未来 72h 预测均值 (范围)"],
             fc_rows,
         )
-        doc.add_paragraph(
-            "实测结果表明：三项核心气象指标在严格时间切分的独立验证集上均取得了极高的拟合优度"
-            "（温度 R² = 0.9670，湿度 R² = 0.9345，气压 R² = 0.9935），模拟拟合曲线与历史真实曲线高度吻合，"
-            "且未来 72 小时外推曲线呈现自然平滑的昼夜周期振荡特征，充分满足项目对预测与拟合精度的要求。"
-        )
+        doc.add_heading("4.4 连续 72 小时留出回测", level=2)
+        doc.add_paragraph(BACKTEST_NOTE)
+        add_styled_table(doc, ["指标", "实测小时", "RMSE", "MAE", "R²"], backtest_rows(fc))
+        doc.add_paragraph("R² 为负表示该时段预测误差高于用留出段均值对照的误差。单个窗口不能代表其他季节的精度。")
 
     # Section 5: Deployment & User Manual
     doc.add_heading("5. 软件部署与使用说明", level=1)
@@ -238,7 +279,7 @@ def build_docx(metrics: dict):
         "2. 浏览器将自动打开 4 个独立控制台页面：Broker 代理（:8000）、发布端（:8001）、订阅端（:8002）、数据分析端（:8003）。",
         "3. 确认节点 1（Broker）状态为“运行中 (MOSQUITTO :1883)”。",
         "4. 在节点 3（订阅端）点击“连接 Broker”，在节点 4（数据分析端）点击“连接并自动入库”。",
-        "5. 在节点 2（发布端）点击“连接 Broker”后点击“▶ 开始发布”，即可观察订阅端地图节点实时亮起、曲线动态滚动及数据分析端 SQLite 记录数持续增长；点击“⚠ 注入高温低压异常”可演示实时阈值告警。",
+        "5. 在节点 2（发布端）点击“连接 Broker”后点击“▶ 开始发布”，即可观察订阅端地图节点实时亮起、曲线动态滚动及数据分析端 SQLite 记录数持续增长；点击“⚠ 注入高温低压异常”可演示实时阈值告警。手动发布和异常消息均不入历史库。",
         "6. 在节点 4（数据分析端）可点击“⚡ 快速导入历史全量数据入库”导入全部 5 站点 41,110 条历史记录，随后依次切换 4 个标签页展示历史趋势、相关性热力图与散点回归、时序拟合与未来预测及多站点空间对比。",
     ]
     for s in steps:
@@ -250,6 +291,7 @@ def build_docx(metrics: dict):
         "2. 在主机 A 上启动 1_启动Broker代理.bat，在页面顶部记录“本机局域网 IPv4”（例如 192.168.x.x），如弹出 Windows 防火墙提示请勾选“专用网络”并点击允许（放行 TCP 1883 端口）。",
         "3. 在主机 B/C/D 上分别启动发布端、订阅端、数据分析端，将界面中的“MQTT Broker IP 地址”由 127.0.0.1 修改为主机 A 的局域网 IP，端口保持 1883，点击连接即可实现局域网跨主机发布、订阅与实时分析。",
     ]
+    lan_steps.append("4. 控制台默认仅限本机使用。只需在可信网络开放 MQTT 端口。确认发布、订阅和入库的站点与时间戳一致。")
     for s in lan_steps:
         doc.add_paragraph(s)
 
@@ -273,6 +315,7 @@ def build_markdown(metrics: dict):
         "# 某区域温度/湿度/气压数据发布订阅及分析处理系统",
         "## 需求规格、系统设计与软件使用说明文档",
         "",
+        "- **小组成员**：2353914 韩一墨、2353957 刘子康、2354090 王家睿、2453745 徐亦尘。",
         "- **课程名称**：《2026_2027_1 物联网应用概论》期末项目",
         "- **核心协议**：OASIS MQTT 3.1.1（Eclipse Mosquitto 2.1.4）",
         "- **答辩时间与地点**：2026 年 12 月 28 日 · 嘉定校区安楼 A210",
@@ -320,8 +363,8 @@ def build_markdown(metrics: dict):
 
     lines += [
         "",
-        "### 3.3 时序拟合与未来 72 小时预测精度（融合模型，80/20 时间切分）",
-        "| 预测指标 | 验证集 R² | RMSE | MAE | MAPE | 未来 72h 均值 (范围) |",
+        "### 3.3 单步验证与未来 72 小时预测摘要（融合模型，80/20 时间切分）",
+        "| 预测指标 | 单步 R² | RMSE | MAE | MAPE | 未来 72h 均值 (范围) |",
         "| :--- | :---: | :---: | :---: | :---: | :---: |",
     ]
     for k, label in [("temperature", "温度 (℃)"), ("humidity", "相对湿度 (%RH)"), ("pressure", "大气气压 (hPa)")]:
@@ -330,6 +373,11 @@ def build_markdown(metrics: dict):
             fs = fc[k]["future_summary"]
             lines.append(f"| {label} | **{m['r2']:.4f}** | {m['rmse']} | {m['mae']} | {m['mape']}% | {fs['mean']} ({fs['min']}~{fs['max']}) |")
 
+    lines += ["", "### 3.4 连续 72 小时留出回测", "", BACKTEST_NOTE, "",
+              "| 指标 | 实测小时 | RMSE | MAE | R² |", "|---|---:|---:|---:|---:|"]
+    for row in backtest_rows(fc):
+        lines.append("| " + " | ".join(map(str, row)) + " |")
+    lines += ["", "阴影为预测值上下各一个回测 RMSE，仅供参考。手动和异常消息不进入历史库。"]
     lines += [
         "",
         "## 4. 部署与运行说明",
@@ -339,12 +387,14 @@ def build_markdown(metrics: dict):
         "- **源码运行**：`pip install -r requirements.txt` 后依次运行 `run_broker.py`、`run_publisher.py`、`run_subscriber.py`、`run_analysis.py`。",
     ]
     out_md = DOCS_DIR / "项目需求与设计及软件说明文档.md"
-    out_md.write_text("\n".join(lines), encoding="utf-8")
+    out_md.write_text("\n".join(lines), encoding="utf-8", newline="\n")
     print(f"[OK] Generated Markdown doc: {out_md}")
 
 
 def main():
-    metrics = json.loads(METRICS_FILE.read_text(encoding="utf-8")) if METRICS_FILE.exists() else {}
+    if not METRICS_FILE.exists():
+        raise SystemExit("请先执行 python tests/verify_e2e.py 生成验证结果。")
+    metrics = json.loads(METRICS_FILE.read_text(encoding="utf-8"))
     build_docx(metrics)
     build_markdown(metrics)
 

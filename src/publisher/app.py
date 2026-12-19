@@ -306,7 +306,7 @@ class PublisherEngine:
         self.publish_rate_mps = 0.0
         return {"ok": True, "message": "已停止发布"}
 
-    def step_once(self, stations: Optional[List[str]] = None, qos: int = 1) -> Dict:
+    def step_once(self, stations: Optional[List[str]] = None, qos: int = 1, split_topics: bool = True) -> Dict:
         if not self.connected or not self.client:
             return {"ok": False, "message": "请先连接 MQTT Broker"}
         total = len(self.dataset.records)
@@ -321,7 +321,7 @@ class PublisherEngine:
         for sid in target_stations:
             if sid in STATIONS_MAP:
                 rec = self.dataset.get_station_reading(row, sid)
-                sent += self._publish_reading(rec, qos, False, True)
+                sent += self._publish_reading(rec, qos, False, split_topics)
                 last_rec = rec
         self.current_index += 1
         self.sent_batches += 1
@@ -352,6 +352,7 @@ class PublisherEngine:
             "units": {"temperature": "℃", "humidity": "%RH", "pressure": "hPa"},
             "is_interpolated": False,
             "is_anomaly": req.is_anomaly,
+            "source": "manual",
         }
         sent = self._publish_reading(reading, max(0, min(2, req.qos)), req.retain, True)
         tag = "异常注入发布" if req.is_anomaly else "手动发布"
@@ -443,8 +444,8 @@ def create_app() -> FastAPI:
         return JSONResponse(engine.stop_publishing())
 
     @app.post("/api/publish/step")
-    def api_step(qos: int = 1):
-        return JSONResponse(engine.step_once(qos=qos))
+    def api_step(qos: int = 1, stations: str = "", split: bool = True):
+        return JSONResponse(engine.step_once(stations.split(",") if stations else None, qos, split))
 
     @app.post("/api/publish/reset")
     def api_reset():

@@ -6,6 +6,7 @@
   <title>节点 2/4 · MQTT 传感器数据发布端 (Publisher)</title>
   <link rel="stylesheet" href="/static/css/style.css" />
   <script src="/static/js/echarts.min.js"></script>
+  <script src="/static/js/nodes.js" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -17,10 +18,10 @@
       </div>
     </div>
     <nav class="nav-links">
-      <a class="nav-pill" href="http://127.0.0.1:8000" target="_blank">1. Broker 代理</a>
-      <a class="nav-pill active" href="http://127.0.0.1:8001" target="_self">2. 发布端 Publisher</a>
-      <a class="nav-pill" href="http://127.0.0.1:8002" target="_blank">3. 订阅端 Subscriber</a>
-      <a class="nav-pill" href="http://127.0.0.1:8003" target="_blank">4. 数据分析与预测端</a>
+      <a class="nav-pill" href="/" data-port="8000" target="_blank">1. Broker 代理</a>
+      <a class="nav-pill active" href="/" data-port="8001" target="_self">2. 发布端 Publisher</a>
+      <a class="nav-pill" href="/" data-port="8002" target="_blank">3. 订阅端 Subscriber</a>
+      <a class="nav-pill" href="/" data-port="8003" target="_blank">4. 数据分析与预测端</a>
     </nav>
     <div class="status-chip">
       <span id="connDot" class="dot offline"></span>
@@ -125,7 +126,7 @@
           </div>
           <div class="form-row" style="margin-bottom:0;">
             <button class="btn btn-ghost btn-sm" style="flex:1;" onclick="stepPublish()">⏭ 单步发送 1 批</button>
-            <button class="btn btn-purple btn-sm" style="flex:1;" onclick="fastReplay()">⚡ 极速回放 (50条/50ms)</button>
+            <button class="btn btn-purple btn-sm" style="flex:1;" onclick="fastReplay()">⚡ 极速回放 (QoS 0 · 仅聚合)</button>
             <button class="btn btn-ghost btn-sm" onclick="resetPublish()">↺ 重置</button>
           </div>
         </div>
@@ -133,7 +134,7 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <div class="card-title">手动发布与异常告警注入</div>
+              <div class="card-title">手动发布与异常告警注入（仅监控，不入历史库）</div>
               <div class="card-sub">用于答辩演示订阅端实时阈值告警触发</div>
             </div>
           </div>
@@ -263,6 +264,9 @@
 
     function fastReplay() {
       const stations = getSelectedStations();
+      if (!stations.length) return showToast("请至少勾选一个监测站点");
+      document.getElementById("qosSelect").value = "0";
+      document.getElementById("splitTopics").value = "false";
       document.getElementById("intervalMs").value = 50;
       document.getElementById("batchSize").value = 50;
       startPublish({
@@ -288,7 +292,10 @@
 
     async function stepPublish() {
       const qos = parseInt(document.getElementById("qosSelect").value, 10);
-      const res = await fetch(`/api/publish/step?qos=${qos}`, { method: "POST" }).then(r => r.json());
+      const stations = getSelectedStations();
+      if (!stations.length) return showToast("请至少勾选一个监测站点");
+      const query = new URLSearchParams({qos, stations: stations.join(","), split: document.getElementById("splitTopics").value});
+      const res = await fetch(`/api/publish/step?${query}`, { method: "POST" }).then(r => r.json());
       showToast(res.ok ? `已单步发送 ${res.sent} 条报文` : res.message);
       refresh();
     }
