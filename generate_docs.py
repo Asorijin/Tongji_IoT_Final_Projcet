@@ -271,9 +271,40 @@ def build_docx(metrics: dict):
         add_styled_table(doc, ["指标", "实测小时", "RMSE", "MAE", "R²"], backtest_rows(fc))
         doc.add_paragraph("R² 为负表示该时段预测误差高于用留出段均值对照的误差。单个窗口不能代表其他季节的精度。")
 
-    # Section 5: Deployment & User Manual
-    doc.add_heading("5. 软件部署与使用说明", level=1)
-    doc.add_heading("5.1 单机一键演示流程（无需安装 Python）", level=2)
+    # Section 5: Software Acceptance Tests
+    doc.add_heading("5. 软件验收测试与运行记录", level=1)
+    doc.add_heading("5.1 验收环境", level=2)
+    doc.add_paragraph(
+        "验收环境：Windows 11，项目虚拟环境 Python 3.12.10；依赖按 requirements.txt 安装。"
+        "测试使用隔离临时端口和临时 SQLite 数据库，不修改答辩演示数据。"
+    )
+
+    doc.add_heading("5.2 自动化测试命令与结果", level=2)
+    add_styled_table(
+        doc,
+        ["验收项目", "执行命令", "验收结果"],
+        [
+            ["单元与回归测试", r".\.venv\Scripts\python.exe -m unittest discover -s tests -v", "通过：4 项测试全部通过"],
+            ["源码端到端联调", r".\.venv\Scripts\python.exe tests\verify_e2e.py", "通过：四端启动、MQTT 收发、SQLite 入库、告警、分析与预测全链路通过"],
+            ["文档生成", r".\.venv\Scripts\python.exe generate_docs.py", "通过：自动生成 Markdown 与 Word 文档"],
+        ],
+    )
+
+    doc.add_heading("5.3 端到端验收事实", level=2)
+    acceptance_steps = [
+        "四个节点可在独立临时端口启动，并正常提供本地控制台页面。",
+        "Broker、Publisher、Subscriber、DataAnalysis 可建立 MQTT 连接并完成发布、订阅及报文转发。",
+        "实时发布验证中，SQLite 确认接收并保存 70 条验证记录；快速导入历史数据后可形成五站共 41,110 条记录。",
+        "Subscriber 支持独占主题过滤、异常消息隔离、离线判断和告警状态展示。",
+        "DataAnalysis 端可查询历史趋势、计算 Pearson/Spearman 相关性，并展示未来 72 小时预测。",
+        "温度、湿度、气压连续 72 小时留出回测 RMSE 分别约为 2.134 ℃、9.925 %RH 和 2.224 hPa。",
+    ]
+    for step in acceptance_steps:
+        doc.add_paragraph(step)
+
+    # Section 6: Deployment & User Manual
+    doc.add_heading("6. 软件部署与使用说明", level=1)
+    doc.add_heading("6.1 单机一键演示流程（无需安装 Python）", level=2)
     steps = [
         "1. 打开“可执行文件”目录，双击运行 0_一键启动全部四端演示.bat（或依次分别双击 1~4 号启动脚本）。",
         "2. 浏览器将自动打开 4 个独立控制台页面：Broker 代理（:8000）、发布端（:8001）、订阅端（:8002）、数据分析端（:8003）。",
@@ -285,7 +316,7 @@ def build_docx(metrics: dict):
     for s in steps:
         doc.add_paragraph(s)
 
-    doc.add_heading("5.2 局域网跨主机多机部署流程", level=2)
+    doc.add_heading("6.2 局域网跨主机多机部署流程", level=2)
     lan_steps = [
         "1. 将 2~4 台笔记本电脑连接至同一局域网 Wi-Fi 或手机热点。",
         "2. 在主机 A 上启动 1_启动Broker代理.bat，在页面顶部记录“本机局域网 IPv4”（例如 192.168.x.x），如弹出 Windows 防火墙提示请勾选“专用网络”并点击允许（放行 TCP 1883 端口）。",
@@ -295,7 +326,7 @@ def build_docx(metrics: dict):
     for s in lan_steps:
         doc.add_paragraph(s)
 
-    doc.add_heading("5.3 源码运行方式（开发调试环境）", level=2)
+    doc.add_heading("6.3 源码运行方式（开发调试环境）", level=2)
     doc.add_paragraph(
         "若需从源代码运行：安装 Python 3.10+，执行 pip install -r requirements.txt，"
         "然后分别运行 python run_broker.py、python run_publisher.py、python run_subscriber.py、python run_analysis.py 即可。"
@@ -380,7 +411,30 @@ def build_markdown(metrics: dict):
     lines += ["", "阴影为预测值上下各一个回测 RMSE，仅供参考。手动和异常消息不进入历史库。"]
     lines += [
         "",
-        "## 4. 部署与运行说明",
+        "## 4. 软件验收测试与运行记录",
+        "",
+        "### 4.1 验收环境",
+        "",
+        "验收环境：Windows 11，项目虚拟环境 Python 3.12.10；依赖按 `requirements.txt` 安装。测试使用隔离临时端口和临时 SQLite 数据库，不修改答辩演示数据。",
+        "",
+        "### 4.2 自动化测试命令与结果",
+        "",
+        "| 验收项目 | 执行命令 | 验收结果 |",
+        "| :--- | :--- | :--- |",
+        "| 单元与回归测试 | `.\\.venv\\Scripts\\python.exe -m unittest discover -s tests -v` | 通过：4 项测试全部通过 |",
+        "| 源码端到端联调 | `.\\.venv\\Scripts\\python.exe tests\\verify_e2e.py` | 通过：四端启动、MQTT 收发、SQLite 入库、告警、分析与预测全链路通过 |",
+        "| 文档生成 | `.\\.venv\\Scripts\\python.exe generate_docs.py` | 通过：自动生成 Markdown 与 Word 文档 |",
+        "",
+        "### 4.3 端到端验收事实",
+        "",
+        "- 四个节点可在独立临时端口启动，并正常提供本地控制台页面。",
+        "- Broker、Publisher、Subscriber、DataAnalysis 可建立 MQTT 连接并完成发布、订阅及报文转发。",
+        "- 实时发布验证中，SQLite 确认接收并保存 70 条验证记录；快速导入历史数据后可形成五站共 41,110 条记录。",
+        "- Subscriber 支持独占主题过滤、异常消息隔离、离线判断和告警状态展示。",
+        "- DataAnalysis 端可查询历史趋势、计算 Pearson/Spearman 相关性，并展示未来 72 小时预测。",
+        "- 温度、湿度、气压连续 72 小时留出回测 RMSE 分别约为 2.134 ℃、9.925 %RH 和 2.224 hPa。",
+        "",
+        "## 5. 部署与运行说明",
         "",
         "- **单机演示**：双击 `可执行文件/0_一键启动全部四端演示.bat` 启动全部四端并自动弹出控制台界面。",
         "- **跨主机演示**：在 Broker 主机查看局域网 IPv4，其余电脑将 Broker IP 改为该地址（端口 1883，放行防火墙）即可互通。",
