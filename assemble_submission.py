@@ -5,7 +5,7 @@ import shutil
 import time
 
 ROOT = Path(__file__).resolve().parent
-SUB_ROOT = ROOT / "最终提交包" / "学号_姓名_某区域温湿压数据发布订阅及分析处理系统"
+SUB_ROOT = ROOT / "最终提交包" / "2353957_刘子康_某区域温湿压数据发布订阅及分析处理系统"
 
 
 def ignore_junk(dirpath, names):

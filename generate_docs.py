@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 from docx import Document
-from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
@@ -13,6 +13,19 @@ ROOT = Path(__file__).resolve().parent
 DOCS_DIR = ROOT / "docs"
 DOCS_DIR.mkdir(parents=True, exist_ok=True)
 METRICS_FILE = ROOT / ".cache" / "verified_metrics.json"
+
+TEAM_HEADERS = ("学号", "姓名", "负责模块", "主要工作")
+TEAM_ROWS = [
+    ("2353957", "刘子康（组长）", "数据处理与发布",
+     "解析并清洗温湿压数据，模拟多站点观测，实现定时发布、倍速回放和异常注入。"),
+    ("2353914", "韩一墨", "MQTT 代理与系统集成",
+     "部署代理服务，开发日志监控功能，组织四端联调，协调进度并汇总提交材料。"),
+    ("2354090", "王家睿", "实时订阅与监控",
+     "实现主题订阅与过滤，联动站点地图和实时曲线，设置阈值告警并检测站点离线状态。"),
+    ("2453745", "徐亦尘", "数据存储与分析",
+     "将观测数据写入 SQLite，分析历史趋势和参数相关性，完成时序预测与 72 小时回测。"),
+]
+CONTRIBUTION = "小组总分 400 分，四人平均分配，每人 100 分。"
 
 
 def set_cell_shading(cell, fill_hex: str):
@@ -30,6 +43,7 @@ def add_styled_table(doc: Document, headers, rows):
     for row in table.rows:
         row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
     widths = {
+        "学号": [0.8, 1.22, 1.3, 3.58],
         "项目信息项": [1.6, 5.3], "编号": [0.5, 1.65, 4.75],
         "逻辑节点": [1.1, 1.75, 1.0, 3.05], "Topic 主题命名": [2.25, 1, 3.65],
         "参数组合": [1.9, 1.0, 1.1, 0.7, 2.2], "预测指标": [1.25, 0.85, 0.8, 0.7, 0.8, 2.5],
@@ -100,7 +114,7 @@ def build_docx(metrics: dict):
     normal_style.paragraph_format.space_after = Pt(5)
 
     # Cover Page
-    for _ in range(6):
+    for _ in range(3):
         doc.add_paragraph()
     p_course = doc.add_paragraph()
     p_course.paragraph_format.line_spacing = Pt(26)
@@ -125,12 +139,18 @@ def build_docx(metrics: dict):
         ["项目信息项", "项目情况"],
         [
             ["项目名称", "某区域温度/湿度/气压数据发布订阅及分析处理系统"],
-            ["小组成员", "2353914 韩一墨\n2353957 刘子康\n2354090 王家睿\n2453745 徐亦尘"],
             ["核心协议", "OASIS MQTT 3.1.1（Eclipse Mosquitto 2.1.4）"],
             ["提交日期", "2026 年 12 月 28 日（嘉定校区安楼 A210）"],
         ],
     )
-
+    doc.add_heading("小组成员与分工", level=2)
+    team = add_styled_table(doc, TEAM_HEADERS, TEAM_ROWS)
+    for row in team.rows:
+        for col, cell in enumerate(row.cells):
+            cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+            if col < 3:
+                cell.paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.CENTER
+    doc.add_paragraph(CONTRIBUTION).paragraph_format.space_before = Pt(6)
 
     # Section 1
     doc.add_heading("1. 项目背景与需求分析", level=1)
@@ -155,7 +175,7 @@ def build_docx(metrics: dict):
     doc.add_paragraph(
         "课程原始数据包 Temperature_Pressure_Humidity_IoTData.rar 解压后包含 temperature.txt、humidity.txt、pressure.txt "
         "三个文本文件（总计约 738 KB）。经实测解析发现两项关键特征："
-        "（1）文件采用多行 JSON（NDJSON）结构，共 116 行，时间跨度 2014-02-13 00:00:00 至 2014-06-08 23:50:00，"
+        "（1）三个文件均采用多行 JSON（NDJSON）结构，每个文件 116 行，时间跨度 2014-02-13 00:00:00 至 2014-06-08 23:50:00，"
         "三文件共有 8,222 个完全对齐的时间戳，但每行内部的 JSON 键顺序乱序，必须在内存中合并后按 ISO 时间戳升序重排；"
         "（2）原始数据包含空字符串缺失值（温度 15 处、湿度 15 处、气压 19 处，合计 49 处）。"
         "系统在数据加载模块中实现了“线性插值修复（默认）”与“直接剔除缺失行”两种可切换清洗策略，确保下游通信与建模的稳定性。"
@@ -346,17 +366,22 @@ def build_markdown(metrics: dict):
         "# 某区域温度/湿度/气压数据发布订阅及分析处理系统",
         "## 需求规格、系统设计与软件使用说明文档",
         "",
-        "- **小组成员**：2353914 韩一墨、2353957 刘子康、2354090 王家睿、2453745 徐亦尘。",
         "- **课程名称**：《2026_2027_1 物联网应用概论》期末项目",
         "- **核心协议**：OASIS MQTT 3.1.1（Eclipse Mosquitto 2.1.4）",
         "- **答辩时间与地点**：2026 年 12 月 28 日 · 嘉定校区安楼 A210",
         "",
-        "---",
+        "## 小组成员与分工",
+        "",
+        "| " + " | ".join(TEAM_HEADERS) + " |",
+        "| :--- | :--- | :--- | :--- |",
+        *("| " + " | ".join(row) + " |" for row in TEAM_ROWS),
+        "",
+        CONTRIBUTION,
         "",
         "## 1. 需求分析与原始数据特征",
         "",
         "1. **四端独立协同架构**：MQTT Broker（代理服务端）、MQTT Publisher（数据发布端）、MQTT Subscriber（实时订阅监控端）、Data Process and Analysis（本地存储与分析预测端），全部提供可视化图形界面，支持单机演示与局域网跨主机部署。",
-        "2. **原始数据解析与清洗**：课程数据包解压包含 `temperature.txt`、`humidity.txt`、`pressure.txt`（共 116 行 NDJSON，时间跨度 `2014-02-13` ~ `2014-06-08`，8,222 个对齐时间戳）。针对每行 JSON 键乱序及 49 处空字符串缺失值（温度 15 / 湿度 15 / 气压 19），系统自动按时间升序重排并提供**线性插值修复**与**缺失剔除**双模式。",
+        "2. **原始数据解析与清洗**：课程数据包解压包含 `temperature.txt`、`humidity.txt`、`pressure.txt`（每个文件 116 行 NDJSON，时间跨度 `2014-02-13` ~ `2014-06-08`，8,222 个对齐时间戳）。针对每行 JSON 键乱序及 49 处空字符串缺失值（温度 15 / 湿度 15 / 气压 19），系统自动按时间升序重排并提供**线性插值修复**与**缺失剔除**双模式。",
         "3. **地理位置交互拓展**：构建嘉定区域 5 个带经纬度/海拔的监测点位（ST01~ST05），提供离线交互式传感器空间位置视图与阈值告警联动。",
         "",
         "## 2. 系统架构与主题规范",

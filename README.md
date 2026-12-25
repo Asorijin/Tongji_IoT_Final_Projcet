@@ -61,7 +61,7 @@ python tests/verify_executables.py
 python assemble_submission.py
 ```
 
-打包输出位于 `dist_release/可执行文件/`，四个独立程序及共享目录必须一起保留。提交前根据组长信息和实际分工补全 Readme 和报告，再按课程要求重命名外层目录并压缩为 RAR。
+打包输出位于 `dist_release/可执行文件/`，四个独立程序及共享目录必须一起保留。组装脚本会在 `最终提交包/` 下创建以组长刘子康的学号和姓名开头的目录，成员分工见该目录下的 `Readme.txt`。提交时将整个目录压缩为同名 RAR 文件，并在另一台电脑上解压检查。
 
 ## 四、目录结构
 
